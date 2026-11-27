@@ -2412,6 +2412,52 @@ export function curateStages(guideData, stageOrder, options = {}) {
 
     const has3Cycle = addBest(primaryPool, '3-cycle', '3-cycle');
     const hasOri = addBest(primaryPool, 'orientation', oriTag);
+    // If the surgical 2-piece orientation alg is long (>= 36m) and a much shorter
+    // orientation alg exists (<= 55% of its raw moves), include the shorter option too
+    // (or replace in-place if it affects <= as many pieces, e.g. Bandaged Fortress 180m -> 75m).
+    if (hasOri && (meta.kind === 'corner' || meta.kind === 'edge')) {
+      const oriIdx = picked.length - 1;
+      const oriAlg = picked[oriIdx];
+      if (oriAlg.rawMoves.length >= 36) {
+        const oriCount = oriAlg.groupEffects[stageKey].inPlace.length;
+        const maxAltLen = Math.floor(oriAlg.rawMoves.length * 0.55);
+        let bestAlt = null;
+        for (let i = 0; i < primaryPool.length; i++) {
+          const c = primaryPool[i];
+          if (pickedExprs.has(c.exprText)) continue;
+          if (classifyStageRole(c.groupEffects[stageKey]) !== 'orientation') continue;
+          if (c.rawMoves.length > maxAltLen) continue;
+          if (
+            !bestAlt ||
+            c.rawMoves.length < bestAlt.rawMoves.length ||
+            (c.rawMoves.length === bestAlt.rawMoves.length &&
+              c.groupEffects[stageKey].inPlace.length <
+                bestAlt.groupEffects[stageKey].inPlace.length)
+          ) {
+            bestAlt = c;
+          }
+        }
+        if (bestAlt) {
+          const desc = describeStageAlgorithm(bestAlt, stageKey, stageMeta, laterKeys);
+          const altEntry = {
+            ...bestAlt,
+            role: 'orientation',
+            tag: oriTag,
+            isPure: isPure(bestAlt),
+            headline: desc.headline,
+            sideEffectNote: desc.sideEffectNote,
+          };
+          if (bestAlt.groupEffects[stageKey].inPlace.length <= oriCount) {
+            pickedExprs.delete(oriAlg.exprText);
+            pickedExprs.add(bestAlt.exprText);
+            picked[oriIdx] = altEntry;
+          } else {
+            pickedExprs.add(bestAlt.exprText);
+            picked.push(altEntry);
+          }
+        }
+      }
+    }
     const hasSwap =
       addBest(primaryPool, '2-swap', 'swap') ||
       addBest(primaryPool, 'double-swap', '2+2 swap');
