@@ -593,15 +593,29 @@ document.addEventListener('DOMContentLoaded', () => {
           const li = document.createElement('li');
           li.className = 'guide-alg-item';
 
-          // Left: muted-gray 3D draggable cube auto-aimed at moved pieces
+          // Left: muted-gray 3D draggable cube highlighting ONLY moved pieces in this stage
           const col3d = document.createElement('div');
           col3d.className = 'alg-3d-col';
           const canvas = document.createElement('canvas');
           const postState = getStateAfterMoves(alg.rawMoves, 1);
+          const stageGe = alg.groupEffects[stage.stageKey];
+          const cubieKeysByName = guideData.stageMeta[stage.stageKey]?.pieceCubieKeysByName;
+          const highlightHomeKeys = new Set();
+          if (stageGe && cubieKeysByName) {
+            for (const cyc of stageGe.cycles) {
+              for (const name of cyc) {
+                for (const k of cubieKeysByName[name] || []) highlightHomeKeys.add(k);
+              }
+            }
+            for (const name of stageGe.inPlace) {
+              for (const k of cubieKeysByName[name] || []) highlightHomeKeys.add(k);
+            }
+          }
           attachDraggableCube3D(canvas, postState, cube, {
             width: 132,
             height: 112,
             dimUntouched: true,
+            highlightHomeKeys: highlightHomeKeys.size > 0 ? highlightHomeKeys : null,
           });
           col3d.appendChild(canvas);
 

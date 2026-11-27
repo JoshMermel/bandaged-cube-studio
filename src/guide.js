@@ -519,8 +519,19 @@ function formatExprText(expr) {
     const bText = expr.invertB ? invertExprText(expr.b) : formatExprText(expr.b);
     expr.text = `[${formatExprText(expr.a)}, ${bText}]`;
   } else if (expr.type === 'product') {
+    const aText = formatExprText(expr.a);
     const bText = expr.invertB ? invertExprText(expr.b) : formatExprText(expr.b);
-    expr.text = `${formatExprText(expr.a)} · ${bText}`;
+    if (
+      expr.a.type === 'base' &&
+      expr.b.type === 'base' &&
+      !aText.includes('[') &&
+      !bText.includes('[')
+    ) {
+      const bMoves = expr.invertB ? invertSequence(expr.b.moves) : expr.b.moves;
+      expr.text = simplifySequence([...expr.a.moves, ...bMoves]).join(' ');
+    } else {
+      expr.text = `${aText} ${bText}`;
+    }
   } else {
     expr.text = '';
   }
@@ -1519,6 +1530,12 @@ export function buildGuideData(cube, options = {}) {
         movableCount: g.movablePieces.length,
         stuckNames: g.stuckPieces.map((p) => p.name),
         pieceNames: g.allPieces.map((p) => p.name),
+        pieceCubieKeysByName: Object.fromEntries(
+          g.allPieces.map((p) => [
+            p.name,
+            p.cubieIndices.map((ci) => posKey(SOLVED_CUBIES[ci].home)),
+          ]),
+        ),
         symClassByName: buildClassMap(g.allPieces, true, false),
         easyClassByName: buildClassMap(g.allPieces, true, true),
         moveEasyClassByName: buildClassMap(g.allPieces, false, true),

@@ -3,7 +3,7 @@
 A zero-dependency web app for solving undocumented bandaged 3×3×3 Rubik's cubes. Paste a 54-bit hex signature (or click seams on the 2D net) and get:
 
 1. **Restore Shape** — Bidirectional BFS shortest path (in outer-face HTM) from a scrambled bandaged shape back to your solved shape, with an interactive step-through 3D player.
-2. **Solving Guide** — Automatically decomposes your cube into rigid piece stages (bandaged blocks, unbandaged corners, unbandaged edges), picks the lowest-coupling stage order (with instant manual `↑`/`↓` reordering), and synthesizes concise, human-structured sequences (`(A) × k`, `[A, B]`, `[A : B]`, `A · B`, plus WCA `M/E/S` slices when legal and shorter) with drag-to-orbit 3D previews and one-click Twizzle links.
+2. **Solving Guide** — Automatically decomposes your cube into rigid piece stages (bandaged blocks, unbandaged corners, unbandaged edges), picks the lowest-coupling stage order (with instant manual `↑`/`↓` reordering), and synthesizes concise, human-structured sequences (`(A) × k`, `[A, B]`, `[A : B]`, plus WCA `M/E/S` slices when legal and shorter) with drag-to-orbit 3D previews and one-click Twizzle links.
 
 ## Notation
 
@@ -13,7 +13,6 @@ A zero-dependency web app for solving undocumented bandaged 3×3×3 Rubik's cube
   - `[A, B]` = `A B A' B'` (commutator)
   - `[A : B]` = `A B A'` (conjugate)
   - `(A) × k` = repeat `A` `k` times
-  - `A · B` = `A` followed by `B`
 
 ## Running Locally
 

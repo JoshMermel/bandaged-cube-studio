@@ -181,7 +181,17 @@ function drawStaticCubeFaceFirst(
   ctx,
   cubies,
   bonds,
-  { yaw, pitch, cx, cy, focal, lockLineWidth = 2.0, centerOri = null, dimUntouched = false },
+  {
+    yaw,
+    pitch,
+    cx,
+    cy,
+    focal,
+    lockLineWidth = 2.0,
+    centerOri = null,
+    dimUntouched = false,
+    highlightHomeKeys = null,
+  },
 ) {
   const cam = makeCameraFrame(yaw, pitch);
   // Light follows camera slightly up-right so dragging around to the back stays evenly lit
@@ -231,35 +241,15 @@ function drawStaticCubeFaceFirst(
     const slotPos = (iu, iv) => add3(n, add3(scale3(u, iu), scale3(v, iv)));
     const mutedFill = shadeRgb(MUTED_COLOR, shade);
 
-    // Flood-fill from center (0, 0) across bonded seams on this face so any tile
-    // bandaged to the center stays uniformly full-color (no partial coloring).
-    const centerConnected = new Set();
-    if (dimUntouched) {
-      const queue = [[0, 0]];
-      centerConnected.add('0,0');
-      const dirs2d = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-      for (let head = 0; head < queue.length; head++) {
-        const [cu, cv] = queue[head];
-        const pA = slotPos(cu, cv);
-        for (let k = 0; k < 4; k++) {
-          const nu = cu + dirs2d[k][0];
-          const nv = cv + dirs2d[k][1];
-          if (nu < -1 || nu > 1 || nv < -1 || nv > 1) continue;
-          const key = `${nu},${nv}`;
-          if (centerConnected.has(key)) continue;
-          if (hasBondBetween(bonds, pA, slotPos(nu, nv))) {
-            centerConnected.add(key);
-            queue.push([nu, nv]);
-          }
-        }
-      }
-    }
-
     const isSlotMuted = (iu, iv) => {
-      if (!dimUntouched || centerConnected.has(`${iu},${iv}`)) return false;
+      if (!dimUntouched) return false;
       const p = slotPos(iu, iv);
       const cubie = byPos.get(`${p[0]},${p[1]},${p[2]}`);
-      return !cubie || isCubieSolved(cubie);
+      if (!cubie) return true;
+      if (highlightHomeKeys) {
+        return !highlightHomeKeys.has(`${cubie.home[0]},${cubie.home[1]},${cubie.home[2]}`);
+      }
+      return isCubieSolved(cubie);
     };
     const slotColor = (iu, iv) => {
       if (isSlotMuted(iu, iv)) return mutedFill;
@@ -350,6 +340,40 @@ function drawStaticCubeFaceFirst(
       }
     }
 
+    // 5b. Colored center orientation badge with face letter (U/D/F/B/R/L) on muted centers
+    if (dimUntouched && isSlotMuted(0, 0)) {
+      const badgeR = 0.34;
+      const liftBadge = LIFT + 0.003;
+      const badgeFill = shadeRgb(FACE_COLORS[dir], shade);
+      drawQuad(
+        ctx,
+        rectOnPlane(liftBadge, -badgeR, badgeR, -badgeR, badgeR),
+        badgeFill,
+        cam,
+        cx,
+        cy,
+        focal,
+        'rgba(20, 22, 26, 0.45)',
+        0.75,
+      );
+
+      // Draw crisp face letter centered on the badge when the face isn't edge-on
+      const facing = dot(n, normalize(toCam));
+      if (facing > 0.28 && !getBit(bonds, FACE_CENTER_BOND[dir])) {
+        const pCtr = projectPoint(ptOnPlane(liftBadge + 0.002, 0, 0), cam, cx, cy, focal);
+        const pEdge = projectPoint(ptOnPlane(liftBadge + 0.002, badgeR, 0), cam, cx, cy, focal);
+        const halfPx = Math.hypot(pEdge[0] - pCtr[0], pEdge[1] - pCtr[1]);
+        const fontSize = Math.max(7.5, Math.min(11, halfPx * 1.45));
+        ctx.save();
+        ctx.font = `700 ${fontSize.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = dir === 'U' || dir === 'D' || dir === 'L' ? '#111827' : '#ffffff';
+        ctx.fillText(dir, pCtr[0], pCtr[1] + 0.4);
+        ctx.restore();
+      }
+    }
+
     // 6. Center-core lock X mark
     if (getBit(bonds, FACE_CENTER_BOND[dir])) {
       const s = 0.24;
@@ -392,15 +416,22 @@ function drawStaticCubeFaceFirst(
  * Pick an isometric octant camera angle (yaw, pitch) facing the centroid of
  * all non-solved cubies so highlighted pieces are immediately visible.
  */
-function bestCameraForMovedCubies(cubies) {
+function bestCameraForMovedCubies(cubies, highlightHomeKeys = null) {
   let sx = 0, sy = 0, sz = 0, count = 0;
   for (let i = 0; i < cubies.length; i++) {
-    if (!isCubieSolved(cubies[i])) {
-      sx += cubies[i].pos[0];
-      sy += cubies[i].pos[1];
-      sz += cubies[i].pos[2];
+    const c = cubies[i];
+    const match = highlightHomeKeys
+      ? highlightHomeKeys.has(`${c.home[0]},${c.home[1]},${c.home[2]}`)
+      : !isCubieSolved(c);
+    if (match) {
+      sx += c.pos[0];
+      sy += c.pos[1];
+      sz += c.pos[2];
       count++;
     }
+  }
+  if (count === 0 && highlightHomeKeys) {
+    return bestCameraForMovedCubies(cubies, null);
   }
   if (count === 0) return { yaw: DEFAULT_YAW, pitch: DEFAULT_PITCH };
 
@@ -425,14 +456,20 @@ export function attachDraggableCube3D(
   canvas,
   stateOrCubies,
   bonds,
-  { width = 126, height = 112, trackCenters = false, dimUntouched = false } = {},
+  {
+    width = 126,
+    height = 112,
+    trackCenters = false,
+    dimUntouched = false,
+    highlightHomeKeys = null,
+  } = {},
 ) {
   const cubies = Array.isArray(stateOrCubies) ? stateOrCubies : stateOrCubies.cubies;
   const centerOri =
     trackCenters && !Array.isArray(stateOrCubies) ? stateOrCubies.centerOri : null;
 
   const initialCam = dimUntouched
-    ? bestCameraForMovedCubies(cubies)
+    ? bestCameraForMovedCubies(cubies, highlightHomeKeys)
     : { yaw: DEFAULT_YAW, pitch: DEFAULT_PITCH };
   let yaw = initialCam.yaw;
   let pitch = initialCam.pitch;
@@ -461,6 +498,7 @@ export function attachDraggableCube3D(
       lockLineWidth: 1.8,
       centerOri,
       dimUntouched,
+      highlightHomeKeys,
     });
     ctx.restore();
   }

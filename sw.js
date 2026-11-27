@@ -2,7 +2,7 @@
 // Online users always receive fresh deploys immediately; offline users
 // get the full static app (including ES modules and the Web Worker).
 
-const CACHE_NAME = 'bandaged-cube-studio-v1';
+const CACHE_NAME = 'bandaged-cube-studio-v2';
 
 const PRECACHE_ASSETS = [
   './',
