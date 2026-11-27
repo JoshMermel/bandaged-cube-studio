@@ -587,6 +587,11 @@ code {
   gap: 0.15rem;
 }
 
+.guide-preview-note {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
 .guide-actions {
   display: flex;
   gap: 0.4rem;

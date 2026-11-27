@@ -455,6 +455,13 @@ test('0x30500000140000 ranks shorter 36m corner twist first, avoids duplicate mo
   );
   assert.equal(corners.algorithms[0].isSelfInverse, false, '2-corner twist is not self-inverse');
   assert.ok(corners.algorithms[0].invExprText, 'non-self-inverse alg should have invExprText');
+  assert.match(corners.algorithms[0].headline, /↻/, '2-corner twist headline should show CW arrow ↻');
+  assert.match(corners.algorithms[0].headline, /↺/, '2-corner twist headline should show CCW arrow ↺');
+  assert.notEqual(
+    corners.algorithms[0].invHeadline,
+    corners.algorithms[0].headline,
+    '2-corner twist invHeadline should flip ↻ and ↺',
+  );
   // 2+2 edge swap should be self-inverse
   const edges = stages.find((s) => s.stageKey === 'edges');
   const dswap = edges.algorithms.find((a) => a.tag === '2+2 swap');

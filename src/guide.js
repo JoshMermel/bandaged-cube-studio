@@ -1832,11 +1832,18 @@ export function buildGuideData(cube, options = {}) {
     const groupEffects = {};
     for (const [gk, g] of entry.pa.byGroup.entries()) {
       if (g.affectedCount === 0) continue;
-      groupEffects[gk] = {
+      const geOut = {
         cycles: g.cycles.map((ch) => ch.map((p) => p.name)),
         inPlace: g.inPlace.map((p) => p.name),
         affectedCount: g.affectedCount,
       };
+      if (gk === 'corners' && g.inPlace.length > 0) {
+        geOut.inPlaceTwists = g.inPlace.map((p) => {
+          const ci = p.anchorCubieIdx;
+          return COMPACT_CORNER_TWIST[entry.state.rot[ci] * 2 + CUBIE_CHIRALITY[entry.state.perm[ci]]];
+        });
+      }
+      groupEffects[gk] = geOut;
     }
 
     const isSelfInverse =
@@ -2321,6 +2328,14 @@ function formatStageHeadline(ge, meta, invertCycles = false) {
   const parts = [];
   const orientCycle = (c) =>
     invertCycles && c.length >= 3 ? [c[0], ...c.slice(1).reverse()] : c;
+  const formatInPlace = (name, idx) => {
+    if (meta.kind === 'corner' && ge.inPlaceTwists && ge.inPlaceTwists[idx]) {
+      const tw = ge.inPlaceTwists[idx];
+      const arrow = invertCycles ? (tw === 1 ? '↺' : '↻') : (tw === 1 ? '↻' : '↺');
+      return `${name} ${arrow}`;
+    }
+    return name;
+  };
 
   if (ge.cycles.length === 1 && ge.cycles[0].length === 3 && ge.inPlace.length === 0) {
     parts.push(`Cycles 3 ${meta.pluralLabel}: ${orientCycle(ge.cycles[0]).join(' → ')}`);
@@ -2332,7 +2347,9 @@ function formatStageHeadline(ge, meta, invertCycles = false) {
           ? 'Flips'
           : 'Reorients';
     const noun = ge.inPlace.length === 1 ? meta.singularLabel : meta.pluralLabel;
-    parts.push(`${verb} ${ge.inPlace.length} ${noun} in place: ${ge.inPlace.join(', ')}`);
+    parts.push(
+      `${verb} ${ge.inPlace.length} ${noun} in place: ${ge.inPlace.map(formatInPlace).join(', ')}`,
+    );
   } else if (
     ge.cycles.length === 2 &&
     ge.cycles[0].length === 2 &&
@@ -2353,7 +2370,7 @@ function formatStageHeadline(ge, meta, invertCycles = false) {
     }
     if (ge.inPlace.length > 0) {
       const verb = meta.kind === 'corner' ? 'twists' : meta.kind === 'edge' ? 'flips' : 'orients';
-      parts.push(`${verb} ${ge.inPlace.join(', ')}`);
+      parts.push(`${verb} ${ge.inPlace.map(formatInPlace).join(', ')}`);
     }
   }
   return parts.join(' · ');

@@ -429,6 +429,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // --- Tab 2: Solving Guide ---
   const guideStatusEl = document.getElementById('guide-status');
   const guideFixedNoteEl = document.getElementById('guide-fixed-note');
+  const guidePreviewNoteEl = document.getElementById('guide-preview-note');
   const guideCancelBtn = document.getElementById('guide-cancel-btn');
   const guideStagesEl = document.getElementById('guide-stages');
 
@@ -450,6 +451,7 @@ document.addEventListener('DOMContentLoaded', () => {
     guideRunner.cancel();
     guideCancelBtn.hidden = true;
     guideFixedNoteEl.hidden = true;
+    guidePreviewNoteEl.hidden = true;
     guideData = null;
     stageOrder = [];
     guideCubeBuiltFor = null;
@@ -508,6 +510,7 @@ document.addEventListener('DOMContentLoaded', () => {
     ) {
       guideStatusEl.textContent = guideData.reason;
       guideFixedNoteEl.hidden = true;
+      guidePreviewNoteEl.hidden = true;
       return;
     }
 
@@ -517,6 +520,7 @@ document.addEventListener('DOMContentLoaded', () => {
     guideStatusEl.textContent =
       `${stages.length} solving ${stages.length === 1 ? 'stage' : 'stages'} · ` +
       `${totalShown} curated ${totalShown === 1 ? 'sequence' : 'sequences'}`;
+    guidePreviewNoteEl.hidden = totalShown === 0;
 
     if (guideData.fixedBlockLabels && guideData.fixedBlockLabels.length > 0) {
       guideFixedNoteEl.textContent = `Fixed: ${guideData.fixedBlockLabels.join(', ')}`;
