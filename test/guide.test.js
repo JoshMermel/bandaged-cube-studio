@@ -442,3 +442,24 @@ test('curateStages provides diverse, verified extraAlgorithms for per-stage Show
     assert.ok(totalExtras > 0, `0x${hex.toString(16)} should have extraAlgorithms available`);
   }
 });
+
+test('0x30500000140000 ranks shorter 36m corner twist first, avoids duplicate mover, and provides valid invExprText', () => {
+  const cube = 0x30500000140000n;
+  const g = buildGuideData(cube);
+  const stages = curateStages(g, g.defaultStageOrder);
+  const corners = stages.find((s) => s.stageKey === 'corners');
+  assert.equal(corners.algorithms.length, 1, '2-corner twist-only stage should not append duplicate mover');
+  assert.ok(
+    corners.algorithms[0].rawMoves.length <= 36,
+    `expected <= 36m corner twist on top, got ${corners.algorithms[0].rawMoves.length}m`,
+  );
+  assert.equal(corners.algorithms[0].isSelfInverse, false, '2-corner twist is not self-inverse');
+  assert.ok(corners.algorithms[0].invExprText, 'non-self-inverse alg should have invExprText');
+  // 2+2 edge swap should be self-inverse
+  const edges = stages.find((s) => s.stageKey === 'edges');
+  const dswap = edges.algorithms.find((a) => a.tag === '2+2 swap');
+  assert.equal(dswap.isSelfInverse, true, '2+2 edge swap should be marked self-inverse');
+  const cyc3 = edges.algorithms.find((a) => a.tag === '3-cycle');
+  assert.equal(cyc3.isSelfInverse, false, '3-cycle should not be self-inverse');
+  assert.notEqual(cyc3.invHeadline, cyc3.headline, '3-cycle invHeadline should reverse arrows');
+});

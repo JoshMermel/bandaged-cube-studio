@@ -464,8 +464,8 @@ export function attachDraggableCube3D(
     highlightHomeKeys = null,
   } = {},
 ) {
-  const cubies = Array.isArray(stateOrCubies) ? stateOrCubies : stateOrCubies.cubies;
-  const centerOri =
+  let cubies = Array.isArray(stateOrCubies) ? stateOrCubies : stateOrCubies.cubies;
+  let centerOri =
     trackCenters && !Array.isArray(stateOrCubies) ? stateOrCubies.centerOri : null;
 
   const initialCam = dimUntouched
@@ -534,7 +534,14 @@ export function attachDraggableCube3D(
   });
 
   render();
-  return { render };
+  return {
+    render,
+    setState(nextState) {
+      cubies = Array.isArray(nextState) ? nextState : nextState.cubies;
+      centerOri = trackCenters && !Array.isArray(nextState) ? nextState.centerOri : null;
+      render();
+    },
+  };
 }
 
 // --- Animated Layer-Turn Drawing (used only mid-turn in Cube3DPlayer) ---

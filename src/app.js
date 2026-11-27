@@ -9,8 +9,10 @@ import {
   doTurn,
   formatCubeHex,
   getUnblockedFaces,
+  invertSequence,
   parseCubeHex,
   popcount,
+  simplifySequence,
   twizzleUrl,
 } from './cube.js';
 import {
@@ -611,7 +613,7 @@ document.addEventListener('DOMContentLoaded', () => {
               for (const k of cubieKeysByName[name] || []) highlightHomeKeys.add(k);
             }
           }
-          attachDraggableCube3D(canvas, postState, cube, {
+          const preview3d = attachDraggableCube3D(canvas, postState, cube, {
             width: 146,
             height: 124,
             dimUntouched: true,
@@ -619,7 +621,7 @@ document.addEventListener('DOMContentLoaded', () => {
           });
           col3d.appendChild(canvas);
 
-          // Right: plain-English description + structured notation + expand/copy
+          // Right: plain-English description + structured notation + invert/expand/copy
           const colInfo = document.createElement('div');
           colInfo.className = 'alg-info-col';
 
@@ -652,14 +654,24 @@ document.addEventListener('DOMContentLoaded', () => {
           const actionsRow = document.createElement('div');
           actionsRow.className = 'alg-actions-row';
 
+          let isInverted = false;
+          let invRawMoves = null;
+          const getActiveMoves = () => {
+            if (!isInverted) return alg.rawMoves;
+            if (!invRawMoves) invRawMoves = simplifySequence(invertSequence(alg.rawMoves));
+            return invRawMoves;
+          };
+          const getActiveExpr = () => (isInverted && alg.invExprText ? alg.invExprText : alg.exprText);
+
           const lenSpan = document.createElement('span');
           lenSpan.textContent = `${alg.rawMoves.length}m raw`;
           actionsRow.appendChild(lenSpan);
 
-          const rawStr = alg.rawMoves.join(' ');
+          let expandBtn = null;
           let rawBox = null;
-          if (alg.exprText !== rawStr) {
-            const expandBtn = document.createElement('button');
+          const rawStrInit = alg.rawMoves.join(' ');
+          if (alg.exprText !== rawStrInit || (alg.invExprText && alg.invExprText !== rawStrInit)) {
+            expandBtn = document.createElement('button');
             expandBtn.type = 'button';
             expandBtn.className = 'btn-link';
             expandBtn.textContent = 'expand moves';
@@ -673,7 +685,34 @@ document.addEventListener('DOMContentLoaded', () => {
             rawBox = document.createElement('div');
             rawBox.className = 'alg-raw-box';
             rawBox.hidden = true;
-            rawBox.textContent = rawStr;
+            rawBox.textContent = rawStrInit;
+          }
+
+          let twz = null;
+          if (!alg.isSelfInverse && alg.invExprText) {
+            const invertBtn = document.createElement('button');
+            invertBtn.type = 'button';
+            invertBtn.className = 'btn-link';
+            invertBtn.textContent = 'invert';
+            invertBtn.title = 'Show the inverse sequence and reversed 3D effect';
+            invertBtn.addEventListener('click', () => {
+              isInverted = !isInverted;
+              const activeMoves = getActiveMoves();
+              const activeExpr = getActiveExpr();
+              const activeRawStr = activeMoves.join(' ');
+              exprEl.textContent = activeExpr;
+              headline.textContent = isInverted ? alg.invHeadline || alg.headline : alg.headline;
+              lenSpan.textContent = `${activeMoves.length}m raw`;
+              if (rawBox) {
+                rawBox.textContent = activeRawStr;
+                if (expandBtn) expandBtn.hidden = activeExpr === activeRawStr;
+                if (activeExpr === activeRawStr) rawBox.hidden = true;
+              }
+              if (twz) twz.href = twizzleUrl(activeExpr);
+              preview3d.setState(getStateAfterMoves(activeMoves, 1));
+              invertBtn.textContent = isInverted ? 'original' : 'invert';
+            });
+            actionsRow.appendChild(invertBtn);
           }
 
           const copyBtn = document.createElement('button');
@@ -682,7 +721,7 @@ document.addEventListener('DOMContentLoaded', () => {
           copyBtn.textContent = 'copy';
           copyBtn.addEventListener('click', async () => {
             try {
-              await navigator.clipboard.writeText(rawStr);
+              await navigator.clipboard.writeText(getActiveMoves().join(' '));
               copyBtn.textContent = 'copied';
               setTimeout(() => {
                 copyBtn.textContent = 'copy';
@@ -693,8 +732,8 @@ document.addEventListener('DOMContentLoaded', () => {
           });
           actionsRow.appendChild(copyBtn);
 
-          const twz = document.createElement('a');
-          twz.href = twizzleUrl(alg.rawMoves);
+          twz = document.createElement('a');
+          twz.href = twizzleUrl(alg.exprText);
           twz.target = '_blank';
           twz.rel = 'noopener noreferrer';
           twz.className = 'btn-link';

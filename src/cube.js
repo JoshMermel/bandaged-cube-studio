@@ -670,7 +670,12 @@ export function parseCubeHex(text) {
   }
 }
 
-export function twizzleUrl(moves) {
-  const alg = Array.isArray(moves) ? moves.join(' ') : String(moves);
+export function formatTwizzleAlg(movesOrExpr) {
+  const raw = Array.isArray(movesOrExpr) ? movesOrExpr.join(' ') : String(movesOrExpr);
+  return raw.replace(/\)\s*×\s*(\d+)/g, ')$1').replace(/\s+:\s+/g, ': ');
+}
+
+export function twizzleUrl(movesOrExpr) {
+  const alg = formatTwizzleAlg(movesOrExpr);
   return `https://alpha.twizzle.net/explore/?puzzle=3x3x3&alg=${encodeURIComponent(alg)}`;
 }

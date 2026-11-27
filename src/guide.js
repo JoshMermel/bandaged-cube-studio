@@ -538,6 +538,37 @@ function formatExprText(expr) {
   return expr.text;
 }
 
+function formatInvertedExprText(expr) {
+  if (expr.type === 'base') {
+    return makeBaseExpr(invertSequence(expr.moves)).text;
+  }
+  if (expr.type === 'power') {
+    return `(${formatInvertedExprText(expr.inner)}) × ${expr.k}`;
+  }
+  if (expr.type === 'comm') {
+    // [A, B]' = [B, A], and [A, B']' = [B', A]
+    const first = expr.invertB ? formatInvertedExprText(expr.b) : formatExprText(expr.b);
+    return `[${first}, ${formatExprText(expr.a)}]`;
+  }
+  if (expr.type === 'product') {
+    // (A B)' = B' A', and (A B')' = B A'
+    const first = expr.invertB ? formatExprText(expr.b) : formatInvertedExprText(expr.b);
+    const second = formatInvertedExprText(expr.a);
+    if (
+      expr.a.type === 'base' &&
+      expr.b.type === 'base' &&
+      !first.includes('[') &&
+      !second.includes('[')
+    ) {
+      const bMoves = expr.invertB ? expr.b.moves : invertSequence(expr.b.moves);
+      const aMoves = invertSequence(expr.a.moves);
+      return foldOuterPairsToSlices(simplifySequence([...bMoves, ...aMoves])).join(' ');
+    }
+    return `${first} ${second}`;
+  }
+  return '';
+}
+
 function invertExprText(expr) {
   if (expr.type === 'base') {
     return simplifySequence(invertSequence(expr.moves)).join(' ');
@@ -1808,8 +1839,13 @@ export function buildGuideData(cube, options = {}) {
       };
     }
 
+    const isSelfInverse =
+      serializeCompact(entry.state) === serializeCompact(invertCompact(entry.state));
+
     candidates.push({
       exprText: formatExprText(entry.expr),
+      invExprText: isSelfInverse ? null : formatInvertedExprText(entry.expr),
+      isSelfInverse,
       exprType: entry.expr.type,
       cost: entry.expr.cost,
       rawMoves,
@@ -2281,13 +2317,13 @@ function classifyStageRole(ge) {
   return 'multi-cycle';
 }
 
-function describeStageAlgorithm(candidate, stageKey, stageMeta, laterStageKeys) {
-  const meta = stageMeta[stageKey];
-  const ge = candidate.groupEffects[stageKey];
+function formatStageHeadline(ge, meta, invertCycles = false) {
   const parts = [];
+  const orientCycle = (c) =>
+    invertCycles && c.length >= 3 ? [c[0], ...c.slice(1).reverse()] : c;
 
   if (ge.cycles.length === 1 && ge.cycles[0].length === 3 && ge.inPlace.length === 0) {
-    parts.push(`Cycles 3 ${meta.pluralLabel}: ${ge.cycles[0].join(' → ')}`);
+    parts.push(`Cycles 3 ${meta.pluralLabel}: ${orientCycle(ge.cycles[0]).join(' → ')}`);
   } else if (ge.cycles.length === 0 && ge.inPlace.length > 0) {
     const verb =
       meta.kind === 'corner'
@@ -2310,7 +2346,7 @@ function describeStageAlgorithm(candidate, stageKey, stageMeta, laterStageKeys) 
     parts.push(`Swaps 2 ${meta.pluralLabel}: ${ge.cycles[0].join(' ↔ ')}`);
   } else {
     const cycStrs = ge.cycles.map((c) =>
-      c.length === 2 ? c.join(' ↔ ') : c.join(' → '),
+      c.length === 2 ? c.join(' ↔ ') : orientCycle(c).join(' → '),
     );
     if (cycStrs.length > 0) {
       parts.push(`Moves ${meta.pluralLabel}: ${cycStrs.join('; ')}`);
@@ -2320,6 +2356,14 @@ function describeStageAlgorithm(candidate, stageKey, stageMeta, laterStageKeys) 
       parts.push(`${verb} ${ge.inPlace.join(', ')}`);
     }
   }
+  return parts.join(' · ');
+}
+
+function describeStageAlgorithm(candidate, stageKey, stageMeta, laterStageKeys) {
+  const meta = stageMeta[stageKey];
+  const ge = candidate.groupEffects[stageKey];
+  const headline = formatStageHeadline(ge, meta, false);
+  const invHeadline = candidate.isSelfInverse ? headline : formatStageHeadline(ge, meta, true);
 
   // Note any later-stage side effects clearly
   const sideEffects = [];
@@ -2334,7 +2378,8 @@ function describeStageAlgorithm(candidate, stageKey, stageMeta, laterStageKeys) 
   }
 
   return {
-    headline: parts.join(' · '),
+    headline,
+    invHeadline,
     sideEffectNote:
       sideEffects.length > 0 ? `Also moves ${sideEffects.join(' & ')} (solved in later stages)` : null,
   };
@@ -2374,10 +2419,12 @@ export function curateStages(guideData, stageOrder, options = {}) {
     const stageScore = (c) => {
       const stageCount = c.groupEffects[stageKey].affectedCount;
       const pureBonus = isPure(c) ? 0 : 8;
-      return stageCount * 100 + c.cost + pureBonus;
+      return stageCount * 100 + c.cost + c.rawMoves.length * 0.5 + pureBonus;
     };
 
-    const validSorted = valid.slice().sort((a, b) => stageScore(a) - stageScore(b));
+    const validSorted = valid
+      .slice()
+      .sort((a, b) => stageScore(a) - stageScore(b) || a.rawMoves.length - b.rawMoves.length);
     const pureSorted = validSorted.filter(isPure);
 
     const picked = [];
@@ -2396,6 +2443,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
           tag,
           isPure: isPure(c),
           headline: desc.headline,
+            invHeadline: desc.invHeadline,
           sideEffectNote: desc.sideEffectNote,
         });
         return true;
@@ -2445,6 +2493,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
             tag: oriTag,
             isPure: isPure(bestAlt),
             headline: desc.headline,
+            invHeadline: desc.invHeadline,
             sideEffectNote: desc.sideEffectNote,
           };
           if (bestAlt.groupEffects[stageKey].inPlace.length <= oriCount) {
@@ -2464,7 +2513,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
 
     if (!has3Cycle && !hasSwap) {
       addBest(primaryPool, 'multi-cycle', 'cycle') ||
-        addBest(primaryPool, null, 'mover');
+        (!hasOri && addBest(primaryPool, null, 'mover'));
     }
 
     // --- Reachability & Disjoint-Orbit Coverage ---
@@ -2507,6 +2556,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
           tag: tagOverride || roleToTag(role),
           isPure: isPure(c),
           headline: desc.headline,
+            invHeadline: desc.invHeadline,
           sideEffectNote: desc.sideEffectNote,
         });
         return true;
@@ -2746,6 +2796,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
           tag: 'coupled',
           isPure: false,
           headline: desc.headline,
+            invHeadline: desc.invHeadline,
           sideEffectNote: `Coupled — also moves ${otherKeys
             .map((k) => `${best.groupEffects[k].affectedCount} ${stageMeta[k].pluralLabel}`)
             .join(' & ')}`,
@@ -2884,6 +2935,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
           tag: role === '2-swap' ? 'swap' : 'parity',
           isPure: isPureCand,
           headline: desc.headline,
+            invHeadline: desc.invHeadline,
           sideEffectNote: desc.sideEffectNote,
         });
       }
@@ -3002,6 +3054,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
               tag: 'twist',
               isPure: isPureCand(bestUpgrade),
               headline: desc.headline,
+            invHeadline: desc.invHeadline,
               sideEffectNote: desc.sideEffectNote,
             };
             curPacked = [bestUpgrade.cornerTwistPacked];
@@ -3032,6 +3085,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
             tag: 'twist',
             isPure: isPureCand(bestAdd),
             headline: desc.headline,
+            invHeadline: desc.invHeadline,
             sideEffectNote: desc.sideEffectNote,
           });
           curPacked.push(bestAdd.cornerTwistPacked);
@@ -3075,6 +3129,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
               tag: 'twist',
               isPure: isPureCand(bestAdd),
               headline: desc.headline,
+            invHeadline: desc.invHeadline,
               sideEffectNote: desc.sideEffectNote,
             });
             curPacked.push(bestAdd.cornerTwistPacked);
@@ -3210,6 +3265,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
           tag: roleToTag(role),
           isPure: isPureCand(c),
           headline: desc.headline,
+            invHeadline: desc.invHeadline,
           sideEffectNote: desc.sideEffectNote,
         });
         bsgsSuffix.addGenerators(expandPerms48(cp));
@@ -3305,6 +3361,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
             tag: 'coupled',
             isPure: false,
             headline: desc.headline,
+            invHeadline: desc.invHeadline,
             sideEffectNote:
               otherKeys.length > 0
                 ? `Coupled — also moves ${otherKeys
@@ -3320,6 +3377,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
             tag: roleToTag(role),
             isPure: isPureCand(c),
             headline: desc.headline,
+            invHeadline: desc.invHeadline,
             sideEffectNote: desc.sideEffectNote,
           });
         }
