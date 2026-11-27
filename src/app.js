@@ -632,8 +632,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
           const roleTag = document.createElement('span');
           roleTag.className = 'alg-role-tag';
-          roleTag.textContent =
-            alg.isPure || alg.tag === 'coupled' ? alg.tag : `${alg.tag} · stage-safe`;
+          roleTag.textContent = alg.isPure ? `${alg.tag} · pure` : alg.tag;
 
           headlineRow.append(headline, roleTag);
 
