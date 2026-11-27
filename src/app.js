@@ -312,8 +312,8 @@ document.addEventListener('DOMContentLoaded', () => {
     solved3dHost.replaceChildren();
     const canvas = document.createElement('canvas');
     attachDraggableCube3D(canvas, createSolvedState(), state, {
-      width: 170,
-      height: 150,
+      width: 176,
+      height: 152,
       dimUntouched: false,
     });
     solved3dHost.appendChild(canvas);
@@ -612,8 +612,8 @@ document.addEventListener('DOMContentLoaded', () => {
             }
           }
           attachDraggableCube3D(canvas, postState, cube, {
-            width: 132,
-            height: 112,
+            width: 146,
+            height: 124,
             dimUntouched: true,
             highlightHomeKeys: highlightHomeKeys.size > 0 ? highlightHomeKeys : null,
           });
