@@ -3219,9 +3219,9 @@ export function curateStages(guideData, stageOrder, options = {}) {
   }
 
   // --- Optional Extra Algorithms per Stage (for on-demand "Show more" in UI) ---
-  // Ordered diversity-first (unseen effect shape -> unseen piece slots -> shortest/purest)
-  // so clicking "Show more" immediately surfaces new tools (e.g. pure swaps, 3-twists,
-  // 4-flips, alternate slot 3-cycles) rather than near-duplicates of what's already shown.
+  // Prioritize small, low-support cycles/swaps/flips touching pieces or piece slots not yet
+  // directly covered by the shown algorithms (so a solver with little scratch space gets
+  // surgical alternatives on different pieces first, before larger multi-cycles).
   if (!skipGroupClosure) {
     const MAX_EXTRAS = 24;
     for (let k = 0; k < order.length; k++) {
@@ -3245,26 +3245,26 @@ export function curateStages(guideData, stageOrder, options = {}) {
         return 'mover';
       };
 
-      const shapeKeyOf = (c) => {
-        const ge = c.groupEffects[stageKey];
-        const cyc = ge.cycles.map((ch) => ch.length).join('+');
-        return `${cyc}|${ge.inPlace.length}|${isPureCand(c) ? 1 : 0}`;
-      };
-      const slotKeyOf = (c) => {
+      const touchedListOf = (c) => {
         const ge = c.groupEffects[stageKey];
         const names = [];
         for (const ch of ge.cycles) for (const nm of ch) names.push(nm);
         for (const nm of ge.inPlace) names.push(nm);
-        names.sort();
-        return `${classifyStageRole(ge)}:${names.join(',')}`;
+        return names;
+      };
+      const slotKeyOf = (c) => {
+        const ge = c.groupEffects[stageKey];
+        const names = touchedListOf(c).sort();
+        return `${classifyStageRole(ge)}:${isPureCand(c) ? 1 : 0}:${names.join(',')}`;
       };
 
+      // Strongly favor low-support (small cycle / 2-swap / 2-twist / 2+2 swap) and short moves
       const extraScore = (c) => {
         const ge = c.groupEffects[stageKey];
         return (
-          c.rawMoves.length * 2 +
+          ge.affectedCount * 65 +
+          c.rawMoves.length * 1.4 +
           c.cost +
-          ge.affectedCount * 14 +
           (isPureCand(c) ? 0 : 18)
         );
       };
@@ -3282,7 +3282,10 @@ export function curateStages(guideData, stageOrder, options = {}) {
         })
         .sort((a, b) => extraScore(a) - extraScore(b));
 
-      const seenShapes = new Set(stage.algorithms.map(shapeKeyOf));
+      const coveredPieces = new Set();
+      for (const a of stage.algorithms) {
+        for (const nm of touchedListOf(a)) coveredPieces.add(nm);
+      }
       const seenSlots = new Set(stage.algorithms.map(slotKeyOf));
       const pickedExtras = [];
       const pickedSet = new Set();
@@ -3290,7 +3293,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
       const take = (c) => {
         if (pickedSet.has(c.exprText)) return false;
         pickedSet.add(c.exprText);
-        seenShapes.add(shapeKeyOf(c));
+        for (const nm of touchedListOf(c)) coveredPieces.add(nm);
         seenSlots.add(slotKeyOf(c));
         const role = classifyStageRole(c.groupEffects[stageKey]);
         if (isCoupledStage) {
@@ -3323,15 +3326,23 @@ export function curateStages(guideData, stageOrder, options = {}) {
         return true;
       };
 
-      // Round 1: unseen effect shapes (e.g. pure 2+2 swap, 3-twist, 4-flip, 5-cycle)
+      // Round 1: small low-support algs (<= 4 pieces) touching pieces NOT yet covered by shown algs
       for (let i = 0; i < pool.length && pickedExtras.length < MAX_EXTRAS; i++) {
-        if (!seenShapes.has(shapeKeyOf(pool[i]))) take(pool[i]);
+        const c = pool[i];
+        if (c.groupEffects[stageKey].affectedCount > 4) continue;
+        if (touchedListOf(c).some((nm) => !coveredPieces.has(nm))) take(c);
       }
-      // Round 2: unseen piece-slot sets (alternate slots closer to target pieces)
+      // Round 2: remaining low-support algs (<= 4 pieces) on unseen piece-slot sets, smallest first
+      for (let i = 0; i < pool.length && pickedExtras.length < MAX_EXTRAS; i++) {
+        const c = pool[i];
+        if (c.groupEffects[stageKey].affectedCount > 4) continue;
+        if (!seenSlots.has(slotKeyOf(c))) take(c);
+      }
+      // Round 3: any remaining unseen piece-slot sets (larger cycles/orientations), smallest first
       for (let i = 0; i < pool.length && pickedExtras.length < MAX_EXTRAS; i++) {
         if (!seenSlots.has(slotKeyOf(pool[i]))) take(pool[i]);
       }
-      // Round 3: fill remaining slots with cleanest/shortest alternatives
+      // Round 4: fill any remaining slots in extraScore order
       for (let i = 0; i < pool.length && pickedExtras.length < MAX_EXTRAS; i++) {
         take(pool[i]);
       }
