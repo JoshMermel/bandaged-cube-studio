@@ -7,6 +7,7 @@ import {
   FACES,
   canDoTurn,
   doTurn,
+  explorerUrl,
   formatCubeHex,
   getUnblockedFaces,
   invertSequence,
@@ -23,6 +24,9 @@ import {
 } from './cube3d.js';
 import { curateStages } from './guide.js';
 import { CubeNet } from './net-ui.js';
+import { analyzeShapespace } from './solver.js';
+
+const EXPLORER_MAX_STATES = 500;
 
 class WorkerRunner {
   constructor() {
@@ -301,6 +305,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // --- Shared Solved Puzzle Editor ---
   const solvedHexBadge = document.getElementById('solved-hex-badge');
   const solvedBrief = document.getElementById('solved-brief');
+  const solvedExplorerLink = document.getElementById('solved-explorer-link');
   const solvedToggleBtn = document.getElementById('solved-toggle-btn');
   const solvedEditorEl = document.getElementById('solved-editor');
   const solved3dHost = document.getElementById('solved-3d-host');
@@ -309,7 +314,17 @@ document.addEventListener('DOMContentLoaded', () => {
     solvedHexBadge.textContent = formatCubeHex(state);
     const bonds = popcount(state);
     const free = getUnblockedFaces(state).length;
-    solvedBrief.textContent = `${bonds} ${bonds === 1 ? 'bond' : 'bonds'} · ${free}/6 faces free`;
+    const shapeStats = analyzeShapespace(state, { maxNodes: EXPLORER_MAX_STATES });
+    const shapeText = shapeStats.isExact
+      ? ` · ${shapeStats.componentSize} ${shapeStats.componentSize === 1 ? 'shape' : 'shapes'}`
+      : '';
+    solvedBrief.textContent = `${bonds} ${bonds === 1 ? 'bond' : 'bonds'} · ${free}/6 faces free${shapeText}`;
+
+    const canExplore = shapeStats.isExact && shapeStats.componentSize >= 2;
+    solvedExplorerLink.hidden = !canExplore;
+    if (canExplore) {
+      solvedExplorerLink.href = explorerUrl(state);
+    }
 
     solved3dHost.replaceChildren();
     const canvas = document.createElement('canvas');

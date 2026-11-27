@@ -19,6 +19,7 @@ import {
   centerEdgeBondCount,
   doTurn,
   edgeCornerBondCount,
+  explorerUrl,
   formatCubeHex,
   getBit,
   makeBitSet,
@@ -197,4 +198,15 @@ test('applySequence throws on blocked turn', () => {
   const rLocked = makeBitSet([FACE_CENTER_BOND.R]);
   assert.throws(() => applySequence(rLocked, ['R']));
   assert.equal(applySequence(rLocked, ['L', 'U']), doTurn(doTurn(rLocked, 'L'), 'U'));
+});
+
+test('explorerUrl builds Bandaged Cube Explorer deep-links', () => {
+  assert.equal(
+    explorerUrl(0x108bf0846005a1n),
+    'https://joshmermelstein.com/bandaged-cube-explorer/?id=0x108bf0846005a1',
+  );
+  assert.equal(
+    explorerUrl(0x88000b42fb5a1n, { ignoreOrientation: true }),
+    'https://joshmermelstein.com/bandaged-cube-explorer/?id=0x88000b42fb5a1&ignore_orientation=true',
+  );
 });

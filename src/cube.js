@@ -679,3 +679,10 @@ export function twizzleUrl(movesOrExpr) {
   const alg = formatTwizzleAlg(movesOrExpr);
   return `https://alpha.twizzle.net/explore/?puzzle=3x3x3&alg=${encodeURIComponent(alg)}`;
 }
+
+export function explorerUrl(cube, { ignoreOrientation = false } = {}) {
+  const params = new URLSearchParams();
+  params.set('id', formatCubeHex(cube));
+  if (ignoreOrientation) params.set('ignore_orientation', 'true');
+  return `https://joshmermelstein.com/bandaged-cube-explorer/?${params.toString()}`;
+}

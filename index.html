@@ -28,9 +28,21 @@
           <code id="solved-hex-badge" class="hex-badge">0x0</code>
           <span id="solved-brief" class="mono-meta"></span>
         </div>
-        <button id="solved-toggle-btn" class="btn-link" type="button" aria-expanded="true">
-          hide editor
-        </button>
+        <div class="solved-bar-right">
+          <a
+            id="solved-explorer-link"
+            class="btn-link"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="View the reachable shape graph in Bandaged Cube Explorer"
+            hidden
+          >
+            explore graph ↗
+          </a>
+          <button id="solved-toggle-btn" class="btn-link" type="button" aria-expanded="true">
+            hide editor
+          </button>
+        </div>
       </div>
 
       <div id="solved-editor" class="solved-editor-grid">
