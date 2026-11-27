@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect x="1" y="1" width="30" height="30" rx="4" fill="#14161a"/>
+  <!-- 2x2 bandaged block (top-left) -->
+  <rect x="3" y="3" width="17" height="17" rx="1.5" fill="#16a34a"/>
+  <!-- Top-right + mid-right 1x2 bandaged bar -->
+  <rect x="22" y="3" width="7" height="17" rx="1.5" fill="#4a6cf7"/>
+  <!-- Bottom row: 2x1 bandaged bar + single square -->
+  <rect x="3" y="22" width="17" height="7" rx="1.5" fill="#facc15"/>
+  <rect x="22" y="22" width="7" height="7" rx="1.5" fill="#ef4444"/>
+</svg>

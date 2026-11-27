@@ -1,0 +1,3159 @@
+// Piece-based Solving Guide synthesizer for arbitrary bandaged 3x3x3 cubes.
+//
+// Pipeline:
+// 1. Decompose the 27 cubies into rigid connected pieces (fixed blocks,
+//    movable bandaged blocks, free corners, free edges).
+// 2. Harvest a diverse pool of short base shapespace loops via systematic BFS
+//    plus multi-length randomized out-and-back walks.
+// 3. Synthesize human-structured sequences (base loops, canceling powers (A)k,
+//    commutators [A, B], commutator powers ([A, B])k, products, and targeted
+//    level-2 commutators [[A, B], C]) using O(26) state composition.
+// 4. Deduplicate by 3x3x3 state effect modulo Aut(S) x {id, inv}, keeping the
+//    most human-friendly structured expression for each distinct effect.
+// 5. Dynamically bucket & curate the essential 1-4 sequences per solving stage
+//    for any user-chosen stage order (instant re-bucketing on reorder).
+
+import {
+  BLOCKERS,
+  CANONICAL_FORBIDDEN_AFTER,
+  FACES,
+  SLICE_FACES,
+  applyQuarterTurn,
+  expandSlicesToOuterMoves,
+  foldOuterPairsToSlices,
+  getBit,
+  getUnblockedFaces,
+  invertSequence,
+  isSliceMove,
+  oppositeTurn,
+  simplifySequence,
+} from './cube.js';
+import {
+  COMPACT_CORNER_TWIST,
+  COMPACT_ROT_AXIS_ROLL,
+  CUBIE_CHIRALITY,
+  CUBIE_MANHATTAN,
+  areCompactCentersHome,
+  commutatorCompact,
+  composeCompact,
+  computeCompactOrder,
+  conjugateByCompact,
+  conjugateCompactSym,
+  createSolvedCubies,
+  cubieSlotName,
+  getCompactStateAfterMoves,
+  getStateAfterMoves,
+  invertCompact,
+  isCubieSolved,
+  powerCompact,
+  serializeCompact,
+} from './cubie.js';
+import { randomOutAndBack } from './solver.js';
+import {
+  BOND_POSITIONS,
+  CUBE_SYMMETRIES,
+  bondBetweenCubies,
+  getShapeAutomorphisms,
+} from './symmetry.js';
+
+const SOLVED_CUBIES = createSolvedCubies();
+const CUBIE_INDEX_BY_KEY = new Map(
+  SOLVED_CUBIES.map((c, idx) => [`${c.home[0]},${c.home[1]},${c.home[2]}`, idx]),
+);
+
+function buildSliceInternalMask(axis) {
+  let mask = 0n;
+  for (let i = 0; i < BOND_POSITIONS.length; i++) {
+    if (BOND_POSITIONS[i][axis] === 0) mask |= 1n << BigInt(i);
+  }
+  return mask;
+}
+
+// A middle slice is completely free (1-move user-frame shape-preserving) iff
+// both bordering outer faces are unblocked AND no bonds touch the middle slice.
+const SLICE_FREE_MASKS = Object.freeze({
+  M: BLOCKERS.L | BLOCKERS.R | buildSliceInternalMask(0),
+  E: BLOCKERS.U | BLOCKERS.D | buildSliceInternalMask(1),
+  S: BLOCKERS.F | BLOCKERS.B | buildSliceInternalMask(2),
+});
+
+function getFreeSlices(cube) {
+  const free = [];
+  for (let i = 0; i < SLICE_FACES.length; i++) {
+    const s = SLICE_FACES[i];
+    if ((cube & SLICE_FREE_MASKS[s]) === 0n) free.push(s);
+  }
+  return free;
+}
+
+function posKey(p) {
+  return `${p[0]},${p[1]},${p[2]}`;
+}
+
+function describeBlockShape(coords) {
+  let minX = 2, maxX = -2, minY = 2, maxY = -2, minZ = 2, maxZ = -2;
+  for (const [x, y, z] of coords) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  const dims = [maxX - minX + 1, maxY - minY + 1, maxZ - minZ + 1].sort((a, b) => b - a);
+  const count = coords.length;
+  const vol = dims[0] * dims[1] * dims[2];
+  if (count === vol) {
+    return `${dims[0]}×${dims[1]}×${dims[2]}`;
+  }
+  if (count === 3 && dims[0] === 2 && dims[1] === 2 && dims[2] === 1) {
+    return 'L-3';
+  }
+  return `${count}-cubie`;
+}
+
+function describePieceLocation(coords) {
+  const names = coords
+    .filter(([x, y, z]) => Math.abs(x) + Math.abs(y) + Math.abs(z) >= 2)
+    .map(cubieSlotName)
+    .sort((a, b) => b.length - a.length || a.localeCompare(b));
+  if (names.length === 0) {
+    return coords.map(cubieSlotName).join('+');
+  }
+  if (names.length <= 2) return names.join('+');
+  return `${names[0]}..${names[names.length - 1]}`;
+}
+
+/**
+ * Decompose a bandaged 3x3x3 cube into its rigid connected components (pieces).
+ */
+export function decomposeBandagedPieces(cube) {
+  const allCoords = [];
+  for (let x = -1; x <= 1; x++) {
+    for (let y = -1; y <= 1; y++) {
+      for (let z = -1; z <= 1; z++) {
+        allCoords.push([x, y, z]);
+      }
+    }
+  }
+
+  const visited = new Set();
+  const pieces = [];
+  const fixedBlocks = [];
+  const pieceByCubieIdx = new Array(SOLVED_CUBIES.length).fill(null);
+
+  const dirs = [
+    [1, 0, 0], [-1, 0, 0],
+    [0, 1, 0], [0, -1, 0],
+    [0, 0, 1], [0, 0, -1],
+  ];
+
+  let nextId = 0;
+  for (const start of allCoords) {
+    const startKey = posKey(start);
+    if (visited.has(startKey)) continue;
+
+    // BFS connected component through set bonds
+    const comp = [start];
+    visited.add(startKey);
+    for (let head = 0; head < comp.length; head++) {
+      const cur = comp[head];
+      for (const d of dirs) {
+        const nb = [cur[0] + d[0], cur[1] + d[1], cur[2] + d[2]];
+        if (Math.abs(nb[0]) > 1 || Math.abs(nb[1]) > 1 || Math.abs(nb[2]) > 1) continue;
+        const nbKey = posKey(nb);
+        if (visited.has(nbKey)) continue;
+        const bondId = bondBetweenCubies(cur, nb);
+        if (bondId >= 0 && getBit(cube, bondId)) {
+          visited.add(nbKey);
+          comp.push(nb);
+        }
+      }
+    }
+
+    let hasCore = false;
+    let centerCount = 0;
+    let cornerCount = 0;
+    let edgeCount = 0;
+    const cubieIndices = [];
+
+    for (const c of comp) {
+      const m = Math.abs(c[0]) + Math.abs(c[1]) + Math.abs(c[2]);
+      if (m === 0) hasCore = true;
+      else {
+        if (m === 1) centerCount++;
+        else if (m === 2) edgeCount++;
+        else if (m === 3) cornerCount++;
+        cubieIndices.push(CUBIE_INDEX_BY_KEY.get(posKey(c)));
+      }
+    }
+
+    // Core alone or single unbonded center: skip as non-piece
+    if (comp.length === 1 && (hasCore || centerCount === 1)) {
+      continue;
+    }
+
+    // Permanently fixed to core or spanning >= 2 face centers
+    if (hasCore || centerCount >= 2) {
+      const shape = describeBlockShape(comp);
+      fixedBlocks.push({
+        shape,
+        size: comp.length,
+        label: `${shape} (${describePieceLocation(comp)})`,
+        cubieIndices,
+      });
+      continue;
+    }
+
+    if (comp.length === 1) {
+      const kind = cornerCount === 1 ? 'corner' : 'edge';
+      const piece = {
+        id: nextId++,
+        kind,
+        groupKey: kind === 'corner' ? 'corners' : 'edges',
+        groupLabel: kind === 'corner' ? 'Unbandaged corners' : 'Unbandaged edges',
+        singularLabel: kind === 'corner' ? 'unbandaged corner' : 'unbandaged edge',
+        pluralLabel: kind === 'corner' ? 'unbandaged corners' : 'unbandaged edges',
+        size: 1,
+        shape: '1×1×1',
+        name: cubieSlotName(comp[0]),
+        anchorCubieIdx: cubieIndices[0],
+        cubieIndices,
+      };
+      pieces.push(piece);
+      pieceByCubieIdx[cubieIndices[0]] = piece;
+    } else {
+      const shape = describeBlockShape(comp);
+      const groupKey = `block:${shape}:${cornerCount}C${edgeCount}E${centerCount}M`;
+      const piece = {
+        id: nextId++,
+        kind: 'block',
+        groupKey,
+        groupLabel: `${shape} blocks`,
+        singularLabel: `${shape} block`,
+        pluralLabel: `${shape} blocks`,
+        size: comp.length,
+        shape,
+        name: describePieceLocation(comp),
+        anchorCubieIdx: cubieIndices[0],
+        cubieIndices,
+      };
+      pieces.push(piece);
+      for (const idx of cubieIndices) {
+        pieceByCubieIdx[idx] = piece;
+      }
+    }
+  }
+
+  return {
+    pieces,
+    fixedBlocks,
+    pieceByCubieIdx,
+  };
+}
+
+/**
+ * Analyze how a shape-preserving 3x3x3 state (compact typed-array or full
+ * cubie state) permutes and orients the rigid bandaged pieces of `decomp`.
+ */
+export function analyzePieceState(state, decomp) {
+  if (state.perm) {
+    return analyzeCompactPieceState(state, decomp);
+  }
+  const { pieces, pieceByCubieIdx } = decomp;
+  const cubies = state.cubies;
+
+  // Map each piece id -> destination piece id (where its anchor cubie landed)
+  const destPieceId = new Map();
+  const pieceById = new Map();
+  for (const p of pieces) {
+    pieceById.set(p.id, p);
+    const anchorCubie = cubies[p.anchorCubieIdx];
+    const landedCubieIdx = CUBIE_INDEX_BY_KEY.get(posKey(anchorCubie.pos));
+    const targetPiece = pieceByCubieIdx[landedCubieIdx];
+    destPieceId.set(p.id, targetPiece ? targetPiece.id : p.id);
+  }
+
+  // Group stats by groupKey
+  const byGroup = new Map();
+  const getGroupStat = (p) => {
+    let g = byGroup.get(p.groupKey);
+    if (!g) {
+      g = {
+        groupKey: p.groupKey,
+        groupLabel: p.groupLabel,
+        singularLabel: p.singularLabel,
+        pluralLabel: p.pluralLabel,
+        kind: p.kind,
+        cycles: [],        // Array<Piece[]> (lengths >= 2)
+        inPlace: [],       // Array<Piece> (twisted/flipped in place)
+        affectedCount: 0,
+      };
+      byGroup.set(p.groupKey, g);
+    }
+    return g;
+  };
+
+  const visited = new Set();
+  let totalAffectedPieces = 0;
+  let totalAffectedCubies = 0;
+
+  for (const p of pieces) {
+    if (visited.has(p.id)) continue;
+
+    // Trace cycle of piece IDs
+    const chain = [];
+    let curId = p.id;
+    while (!visited.has(curId) && pieceById.has(curId)) {
+      visited.add(curId);
+      chain.push(pieceById.get(curId));
+      curId = destPieceId.get(curId);
+    }
+
+    const g = getGroupStat(p);
+    if (chain.length >= 2) {
+      g.cycles.push(chain);
+      g.affectedCount += chain.length;
+      totalAffectedPieces += chain.length;
+      for (const mp of chain) totalAffectedCubies += mp.size;
+    } else {
+      // Piece stayed in place: check if any cubie inside it is twisted/flipped
+      let oriented = false;
+      for (const idx of p.cubieIndices) {
+        if (!isCubieSolved(cubies[idx])) {
+          oriented = true;
+          break;
+        }
+      }
+      if (oriented) {
+        g.inPlace.push(p);
+        g.affectedCount += 1;
+        totalAffectedPieces += 1;
+        totalAffectedCubies += p.size;
+      }
+    }
+  }
+
+  for (const g of byGroup.values()) {
+    g.cycles.sort((a, b) => b.length - a.length);
+  }
+
+  return {
+    byGroup,
+    totalAffectedPieces,
+    totalAffectedCubies,
+    isIdentity: totalAffectedPieces === 0,
+  };
+}
+
+function analyzeCompactPieceState(state, decomp) {
+  const { pieces, pieceByCubieIdx } = decomp;
+  const perm = state.perm;
+  const rot = state.rot;
+  const nPieces = pieces.length;
+  const visited = new Uint8Array(nPieces);
+  const byGroup = new Map();
+  let totalAffectedPieces = 0;
+  let totalAffectedCubies = 0;
+
+  const getGroupStat = (p) => {
+    let g = byGroup.get(p.groupKey);
+    if (!g) {
+      g = {
+        groupKey: p.groupKey,
+        groupLabel: p.groupLabel,
+        singularLabel: p.singularLabel,
+        pluralLabel: p.pluralLabel,
+        kind: p.kind,
+        cycles: [],
+        inPlace: [],
+        affectedCount: 0,
+      };
+      byGroup.set(p.groupKey, g);
+    }
+    return g;
+  };
+
+  for (let pIdx = 0; pIdx < nPieces; pIdx++) {
+    if (visited[pIdx]) continue;
+    const p = pieces[pIdx];
+    const nextP = pieceByCubieIdx[perm[p.anchorCubieIdx]];
+    const nextId = nextP ? nextP.id : pIdx;
+
+    if (nextId === pIdx) {
+      visited[pIdx] = 1;
+      const idxs = p.cubieIndices;
+      let oriented = false;
+      for (let k = 0; k < idxs.length; k++) {
+        const ci = idxs[k];
+        if (perm[ci] !== ci || rot[ci] !== 0) {
+          oriented = true;
+          break;
+        }
+      }
+      if (oriented) {
+        const g = getGroupStat(p);
+        g.inPlace.push(p);
+        g.affectedCount += 1;
+        totalAffectedPieces += 1;
+        totalAffectedCubies += p.size;
+      }
+      continue;
+    }
+
+    const chain = [];
+    let curId = pIdx;
+    while (!visited[curId]) {
+      visited[curId] = 1;
+      const cp = pieces[curId];
+      chain.push(cp);
+      const target = pieceByCubieIdx[perm[cp.anchorCubieIdx]];
+      curId = target ? target.id : curId;
+    }
+
+    const g = getGroupStat(p);
+    g.cycles.push(chain);
+    g.affectedCount += chain.length;
+    totalAffectedPieces += chain.length;
+    for (let k = 0; k < chain.length; k++) totalAffectedCubies += chain[k].size;
+  }
+
+  for (const g of byGroup.values()) {
+    if (g.cycles.length > 1) {
+      g.cycles.sort((a, b) => b.length - a.length);
+    }
+  }
+
+  return {
+    byGroup,
+    totalAffectedPieces,
+    totalAffectedCubies,
+    isIdentity: totalAffectedPieces === 0,
+  };
+}
+
+// --- Structured Expression Helpers ---
+
+function factorConjugate(moves) {
+  let k = 0;
+  while (
+    2 * (k + 1) < moves.length &&
+    moves[k] === oppositeTurn(moves[moves.length - 1 - k])
+  ) {
+    k++;
+  }
+  if (k < 3) return null;
+  return {
+    setup: moves.slice(0, k),
+    core: moves.slice(k, moves.length - k),
+  };
+}
+
+function makeBaseExpr(moves) {
+  const simplified = foldOuterPairsToSlices(simplifySequence(moves));
+  const factored = factorConjugate(simplified);
+  if (factored) {
+    const setupText = factored.setup.join(' ');
+    const coreText = factored.core.join(' ');
+    return {
+      type: 'base',
+      moves: simplified,
+      estMoves: simplified.length,
+      text: `[${setupText} : ${coreText}]`,
+      cost: 10 + factored.setup.length * 0.75 + factored.core.length * 1.0,
+    };
+  }
+  return {
+    type: 'base',
+    moves: simplified,
+    estMoves: simplified.length,
+    text: simplified.join(' '),
+    cost: 10 + simplified.length * 1.0,
+  };
+}
+
+function makePowerExpr(inner, k) {
+  const estMoves = inner.estMoves * k;
+  return {
+    type: 'power',
+    inner,
+    k,
+    estMoves,
+    text: null,
+    cost: inner.cost + 8 + k * 1.4 + estMoves * 0.25,
+  };
+}
+
+function makeCommExpr(a, b, invertB = false) {
+  const isNested = a.type !== 'base' || b.type !== 'base';
+  const estMoves = 2 * (a.estMoves + b.estMoves);
+  return {
+    type: 'comm',
+    a,
+    b,
+    invertB,
+    estMoves,
+    text: null,
+    cost: (isNested ? 44 : 20) + (a.cost + b.cost) * 0.55 + estMoves * 0.14,
+  };
+}
+
+function makeProductExpr(a, b, invertB = false) {
+  const estMoves = a.estMoves + b.estMoves;
+  return {
+    type: 'product',
+    a,
+    b,
+    invertB,
+    estMoves,
+    text: null,
+    cost: 24 + (a.cost + b.cost) * 0.55 + estMoves * 0.14,
+  };
+}
+
+function formatExprText(expr) {
+  if (expr.text !== null) return expr.text;
+  if (expr.type === 'power') {
+    expr.text = `(${formatExprText(expr.inner)}) × ${expr.k}`;
+  } else if (expr.type === 'comm') {
+    const bText = expr.invertB ? invertExprText(expr.b) : formatExprText(expr.b);
+    expr.text = `[${formatExprText(expr.a)}, ${bText}]`;
+  } else if (expr.type === 'product') {
+    const bText = expr.invertB ? invertExprText(expr.b) : formatExprText(expr.b);
+    expr.text = `${formatExprText(expr.a)} · ${bText}`;
+  } else {
+    expr.text = '';
+  }
+  return expr.text;
+}
+
+function invertExprText(expr) {
+  if (expr.type === 'base') {
+    return simplifySequence(invertSequence(expr.moves)).join(' ');
+  }
+  return `(${formatExprText(expr)})'`;
+}
+
+export function expandExprMoves(expr) {
+  if (expr.type === 'base') {
+    return expr.moves.slice();
+  }
+  if (expr.type === 'power') {
+    const inner = expandExprMoves(expr.inner);
+    const out = [];
+    for (let i = 0; i < expr.k; i++) out.push(...inner);
+    return simplifySequence(out);
+  }
+  if (expr.type === 'comm') {
+    const a = expandExprMoves(expr.a);
+    const bRaw = expandExprMoves(expr.b);
+    const b = expr.invertB ? invertSequence(bRaw) : bRaw;
+    return simplifySequence([...a, ...b, ...invertSequence(a), ...invertSequence(b)]);
+  }
+  if (expr.type === 'product') {
+    const a = expandExprMoves(expr.a);
+    const bRaw = expandExprMoves(expr.b);
+    const b = expr.invertB ? invertSequence(bRaw) : bRaw;
+    return simplifySequence([...a, ...b]);
+  }
+  return [];
+}
+
+// --- Phase 1: Base Shapespace Loop Harvesting ---
+
+function reconstructForwardPath(state, seenMap) {
+  const moves = [];
+  let cur = state;
+  while (true) {
+    const entry = seenMap.get(cur);
+    if (!entry || entry.parent === null) break;
+    moves.push(entry.move);
+    cur = entry.parent;
+  }
+  moves.reverse();
+  return moves;
+}
+
+function harvestBaseLoops(cube, decomp, { bfsMaxNodes, bfsTargetLoops, randomTrials, randomMaxLen, onProgress }) {
+  const byStateKey = new Map(); // stateKey -> { moves, state, invState, affectedCubies, groupsTouched }
+  const seenGroups = new Set();
+  const totalPieceGroups = new Set(decomp.pieces.map((p) => p.groupKey)).size;
+
+  const registerLoop = (rawMoves) => {
+    const moves = simplifySequence(rawMoves);
+    if (moves.length === 0) return;
+    const state = getCompactStateAfterMoves(moves);
+    const key = serializeCompact(state);
+    const existing = byStateKey.get(key);
+    if (existing && moves.length >= existing.moves.length) return;
+
+    const pa = analyzeCompactPieceState(state, decomp);
+    if (pa.isIdentity) return;
+
+    const groupsTouched = [];
+    for (const [gk, g] of pa.byGroup.entries()) {
+      if (g.affectedCount > 0) {
+        groupsTouched.push(gk);
+        seenGroups.add(gk);
+      }
+    }
+
+    byStateKey.set(key, {
+      moves,
+      state,
+      invState: invertCompact(state),
+      affectedCubies: pa.totalAffectedCubies,
+      groupsTouched,
+    });
+  };
+
+  // 1a. Node-budgeted systematic BFS fundamental cycles.
+  // No artificial depth cap so narrow high-diameter corridors (e.g. depth 100+)
+  // are traversed completely when the component stays within `bfsMaxNodes`.
+  const seen = new Map([[cube, { parent: null, move: null, depth: 0 }]]);
+  let frontier = [{ state: cube, lastFace: null, depth: 0 }];
+  let depth = 0;
+  let hitNodeCap = false;
+  let hitLoopCap = false;
+  const innerLoopCap = bfsTargetLoops * 3;
+  const hardLoopCap = bfsTargetLoops * 6;
+  const absoluteLoopCap = bfsTargetLoops * 12;
+
+  while (frontier.length > 0) {
+    const nextFrontier = [];
+    for (let i = 0; i < frontier.length; i++) {
+      const allGroupsSeenNow = seenGroups.size >= totalPieceGroups;
+      if (
+        (allGroupsSeenNow &&
+          ((depth >= 3 && byStateKey.size >= innerLoopCap) || byStateKey.size >= hardLoopCap)) ||
+        (depth >= 5 && byStateKey.size >= absoluteLoopCap)
+      ) {
+        hitLoopCap = true;
+        break;
+      }
+
+      const { state, lastFace, depth: d } = frontier[i];
+      const forbiddenOpp =
+        lastFace !== null ? CANONICAL_FORBIDDEN_AFTER[lastFace] : undefined;
+
+      for (let f = 0; f < FACES.length; f++) {
+        const face = FACES[f];
+        if (face === lastFace || face === forbiddenOpp) continue;
+        if ((state & BLOCKERS[face]) !== 0n) continue;
+
+        const t1 = applyQuarterTurn(state, face);
+        const t2 = applyQuarterTurn(t1, face);
+        const t3 = applyQuarterTurn(t2, face);
+        const nextStates = [t1, t2, t3];
+        const nextMoves = [face, `${face}2`, `${face}'`];
+
+        for (let k = 0; k < 3; k++) {
+          const ns = nextStates[k];
+          const mv = nextMoves[k];
+          const ex = seen.get(ns);
+          if (!ex) {
+            if (seen.size >= bfsMaxNodes) {
+              hitNodeCap = true;
+              continue;
+            }
+            seen.set(ns, { parent: state, move: mv, depth: d + 1 });
+            nextFrontier.push({ state: ns, lastFace: face, depth: d + 1 });
+          } else {
+            const pathU = reconstructForwardPath(state, seen);
+            const pathV = reconstructForwardPath(ns, seen);
+            registerLoop(pathU.concat([mv], invertSequence(pathV)));
+          }
+        }
+      }
+    }
+
+    if (hitLoopCap) {
+      break;
+    }
+
+    depth++;
+    frontier = nextFrontier;
+
+    if (onProgress && (depth <= 6 || depth % 10 === 0)) {
+      onProgress({
+        phase: 'harvest',
+        detail: `Scanning shapespace (depth ${depth}, ${seen.size.toLocaleString()} shapes, ${byStateKey.size} base loops)…`,
+      });
+    }
+
+    // Stop early only once we've explored deeply enough AND either covered all
+    // piece groups or reached the node cap with loops already found.
+    const allGroupsSeen = seenGroups.size >= totalPieceGroups;
+    if (depth >= 6 && byStateKey.size >= bfsTargetLoops && allGroupsSeen) {
+      break;
+    }
+    if (hitNodeCap && byStateKey.size > 0) {
+      break;
+    }
+  }
+
+  const fullyExplored = frontier.length === 0 && !hitNodeCap && !hitLoopCap;
+
+  // 1b. Multi-length randomized out-and-back walks (only needed if BFS did not
+  // exhaust the full connected component!)
+  if (!fullyExplored) {
+    for (let t = 0; t < randomTrials; t++) {
+      const dist = 5 + Math.floor(((t % 6) / 5) * (randomMaxLen - 5));
+      const { moves } = randomOutAndBack(cube, dist, { maxNodes: 60_000 });
+      if (moves.length > 0) {
+        registerLoop(moves);
+      }
+      if (onProgress && t % 15 === 14) {
+        onProgress({ phase: 'harvest', detail: `Exploring deeper paths (${byStateKey.size} base loops)…` });
+      }
+    }
+  }
+
+  return {
+    loops: Array.from(byStateKey.values()),
+    exploredShapes: seen.size,
+    fullyExplored,
+  };
+}
+
+// --- Phase 2: Fast State-Composed Synthesis ---
+
+function gcd(a, b) {
+  while (b !== 0) {
+    const t = a % b;
+    a = b;
+    b = t;
+  }
+  return a;
+}
+
+function lcm(a, b) {
+  return (a / gcd(a, b)) * b;
+}
+
+/**
+ * Exact O(26) order & disjoint cycle-order computation for corners and edges.
+ * Replaces repeated O(26) state multiplication loops (10x-30x faster).
+ */
+export function computeStateOrder(state, maxOrder = 60) {
+  if (state.perm) {
+    return computeCompactOrder(state, maxOrder);
+  }
+  const cubies = state.cubies;
+  const n = cubies.length;
+  const visited = new Uint8Array(n);
+  const perm = new Int8Array(n);
+  for (let i = 0; i < n; i++) {
+    perm[i] = CUBIE_INDEX_BY_KEY.get(posKey(cubies[i].pos));
+  }
+
+  let order = 1;
+  const cycleOrders = [];
+
+  for (let i = 0; i < n; i++) {
+    if (visited[i]) continue;
+    const h = cubies[i].home;
+    const m = Math.abs(h[0]) + Math.abs(h[1]) + Math.abs(h[2]);
+    if (m <= 1) {
+      visited[i] = 1;
+      if (m === 1 && perm[i] !== i) {
+        // Track center-position cycle length when slice moves displace centers
+        let clen = 1;
+        let cur = perm[i];
+        while (cur !== i) {
+          visited[cur] = 1;
+          cur = perm[cur];
+          clen++;
+        }
+        cycleOrders.push(clen);
+        order = lcm(order, clen);
+        if (order > maxOrder) {
+          return { order: 0, cycleOrders };
+        }
+      }
+      continue;
+    }
+
+    let len = 1;
+    let cur = perm[i];
+    let curStickers = cubies[i].stickers;
+    visited[i] = 1;
+
+    while (cur !== i) {
+      visited[cur] = 1;
+      const cb = cubies[cur];
+      const nextStickers = {};
+      for (const dirB in cb.stickers) {
+        nextStickers[dirB] = curStickers[cb.stickers[dirB]];
+      }
+      curStickers = nextStickers;
+      cur = perm[cur];
+      len++;
+    }
+
+    let oriented = true;
+    for (const dir in curStickers) {
+      if (curStickers[dir] !== dir) {
+        oriented = false;
+        break;
+      }
+    }
+
+    const cycOrd = oriented ? len : len * (m === 2 ? 2 : 3);
+    if (cycOrd > 1) {
+      cycleOrders.push(cycOrd);
+      order = lcm(order, cycOrd);
+      if (order > maxOrder) {
+        return { order: 0, cycleOrders };
+      }
+    }
+  }
+
+  return { order, cycleOrders };
+}
+
+function computeSmallOrderAndPowers(state, maxOrder = 48, { onlyReducing = false } = {}) {
+  const { order, cycleOrders } = computeStateOrder(state, maxOrder);
+  if (order <= 2) return [];
+  const divisors = [];
+  for (let d = 2; d < order; d++) {
+    if (order % d !== 0) continue;
+    if (onlyReducing && !cycleOrders.some((co) => d % co === 0)) continue;
+    divisors.push(d);
+  }
+  return divisors;
+}
+
+/**
+ * Synthesize a curated pool of structured, low-support shape-preserving
+ * sequences for `cube`.
+ */
+export function buildGuideData(cube, options = {}) {
+  const { depth = 'deep', onProgress = null } = options;
+  const isDeep = depth !== 'fast';
+
+  const decomp = decomposeBandagedPieces(cube);
+
+  if (getUnblockedFaces(cube).length === 0) {
+    return {
+      status: 'locked',
+      cubeHex: '0x' + cube.toString(16),
+      decomp,
+      defaultStageOrder: [],
+      movableByGroup: {},
+      candidates: [],
+      baseLoopCount: 0,
+      reason: 'All faces are blocked — no turns are possible on this cube.',
+    };
+  }
+
+  const budget = isDeep
+    ? {
+        bfsMaxNodes: 25_000,
+        bfsTargetLoops: 250,
+        randomTrials: 100,
+        randomMaxLen: 22,
+        basePoolLimit: 140,
+        commLimit: 95,
+        commInvLimit: 35,
+        prodLimit: 45,
+        nestedBaseLimit: 45,
+        nestedCleanLimit: 32,
+      }
+    : {
+        bfsMaxNodes: 6_000,
+        bfsTargetLoops: 90,
+        randomTrials: 36,
+        randomMaxLen: 16,
+        basePoolLimit: 75,
+        commLimit: 55,
+        commInvLimit: 24,
+        prodLimit: 28,
+        nestedBaseLimit: 28,
+        nestedCleanLimit: 20,
+      };
+
+  const {
+    loops: harvested,
+    exploredShapes,
+    fullyExplored,
+  } = harvestBaseLoops(cube, decomp, {
+    ...budget,
+    onProgress,
+  });
+
+  if (harvested.length === 0) {
+    if (fullyExplored) {
+      return {
+        status: 'trivial',
+        cubeHex: '0x' + cube.toString(16),
+        decomp,
+        defaultStageOrder: [],
+        movableByGroup: {},
+        candidates: [],
+        baseLoopCount: 0,
+        exploredShapes,
+        reason: `Restoring cubeshape solves this puzzle completely — every path back to the solved shape leaves all 3×3×3 pieces solved (explored all ${exploredShapes.toLocaleString()} reachable shapes).`,
+      };
+    }
+    return {
+      status: 'no_loops',
+      cubeHex: '0x' + cube.toString(16),
+      decomp,
+      defaultStageOrder: [],
+      movableByGroup: {},
+      candidates: [],
+      baseLoopCount: 0,
+      exploredShapes,
+      reason: 'No non-trivial shape-preserving sequences found within the search budget.',
+    };
+  }
+
+  // Empirical mobility: track every piece ID that ever moves in any base loop
+  const movedPieceIds = new Set();
+  for (const h of harvested) {
+    const pa = analyzePieceState(h.state, decomp);
+    for (const g of pa.byGroup.values()) {
+      for (const ch of g.cycles) for (const p of ch) movedPieceIds.add(p.id);
+      for (const p of g.inPlace) movedPieceIds.add(p.id);
+    }
+  }
+
+  // Stratified basePool selection: guarantee every movable piece group gets its
+  // shortest representative loops in the pool even if another group has hundreds
+  // of shorter 1-3 move loops!
+  harvested.sort((a, b) => a.moves.length - b.moves.length || a.affectedCubies - b.affectedCubies);
+
+  const selectedSet = new Set();
+  const selected = [];
+  const addToPool = (h) => {
+    if (selectedSet.has(h)) return false;
+    selectedSet.add(h);
+    selected.push(h);
+    return true;
+  };
+
+  // Pass 1: up to 8 shortest loops per movable piece group (preferring fewer groups touched)
+  const allGroups = new Set(decomp.pieces.map((p) => p.groupKey));
+  for (const gk of allGroups) {
+    const touching = harvested
+      .filter((h) => h.groupsTouched.includes(gk))
+      .sort(
+        (a, b) =>
+          a.groupsTouched.length - b.groupsTouched.length ||
+          a.moves.length - b.moves.length ||
+          a.affectedCubies - b.affectedCubies,
+      );
+    let added = 0;
+    for (const h of touching) {
+      if (addToPool(h) && ++added >= 8) break;
+    }
+  }
+
+  // Pass 2: fill remaining slots with overall shortest / lowest-support loops
+  for (const h of harvested) {
+    if (selected.length >= budget.basePoolLimit) break;
+    addToPool(h);
+  }
+
+  const basePool = selected.map((h) => ({
+    ...h,
+    expr: makeBaseExpr(h.moves),
+  }));
+
+  // 1c. Enrich small-N pools with short 3-move conjugates X·Y·X' of short base loops
+  // (e.g. R U R', L U2 L' on Rubik's, Fuse, Clock, C-Block where BFS cycle basis
+  // only contains 1-move turns) so commutators like [L U L', F] are found natively.
+  const baseStateKeys = new Set(basePool.map((b) => serializeCompact(b.state)));
+  if (selected.length < 45) {
+    const shortOuter = basePool
+      .filter((b) => b.moves.length <= 2 && !b.moves.some(isSliceMove))
+      .slice(0, 18);
+    const shortSingle = shortOuter.filter((b) => b.moves.length === 1 && b.moves[0][1] !== '2');
+    const conjExtras = [];
+    const maxConj = 36;
+    for (let i = 0; i < shortSingle.length && conjExtras.length < maxConj; i++) {
+      const x = shortSingle[i];
+      for (let j = 0; j < shortOuter.length && conjExtras.length < maxConj; j++) {
+        const y = shortOuter[j];
+        if (x.moves[0][0] === y.moves[0][0]) continue;
+        const moves = simplifySequence([...x.moves, ...y.moves, ...invertSequence(x.moves)]);
+        if (moves.length <= y.moves.length || moves.length > 4) continue;
+        const st = conjugateByCompact(x.state, y.state, x.invState);
+        const key = serializeCompact(st);
+        if (baseStateKeys.has(key)) continue;
+        baseStateKeys.add(key);
+        const pa = analyzeCompactPieceState(st, decomp);
+        if (pa.isIdentity) continue;
+        conjExtras.push({
+          moves,
+          state: st,
+          invState: invertCompact(st),
+          affectedCubies: pa.totalAffectedCubies,
+          groupsTouched: Array.from(pa.byGroup.keys()).filter((gk) => pa.byGroup.get(gk).affectedCount > 0),
+          expr: makeBaseExpr(moves),
+        });
+      }
+    }
+    for (const ce of conjExtras) {
+      if (basePool.length >= budget.basePoolLimit) break;
+      basePool.push(ce);
+    }
+  }
+
+  // 1d. Seed completely free middle slices (M, E, S) at the front of basePool so
+  // commutators & products like [M', U2] and (M' · U) × 4 are discovered natively.
+  // Raw slice turns displace centers and are rejected by `consider()`, while any
+  // net-zero-rotation combination returns all 6 centers home and stays 100% legal.
+  const freeSlices = getFreeSlices(cube);
+  if (freeSlices.length > 0) {
+    const sliceEntries = [];
+    for (const sf of freeSlices) {
+      for (const mv of [sf, `${sf}2`, `${sf}'`]) {
+        const moves = [mv];
+        const st = getCompactStateAfterMoves(moves);
+        sliceEntries.push({
+          moves,
+          state: st,
+          invState: invertCompact(st),
+          affectedCubies: 4,
+          groupsTouched: ['edges'],
+          isSliceBase: true,
+          expr: makeBaseExpr(moves),
+        });
+      }
+    }
+    basePool.unshift(...sliceEntries);
+  }
+
+  // Deduplicated candidate map keyed by compact 26-char state key (fast during synthesis;
+  // symmetry orbit dedup runs afterward on the compact survivor set!).
+  const bestByState = new Map();
+
+  const consider = (expr, state) => {
+    // Reject any sequence whose net whole-cube center frame is displaced
+    if (!areCompactCentersHome(state)) return null;
+
+    const stateKey = serializeCompact(state);
+    const existing = bestByState.get(stateKey);
+    if (existing && existing.expr.cost <= expr.cost) {
+      return existing;
+    }
+
+    const pa = analyzeCompactPieceState(state, decomp);
+    if (pa.isIdentity) return null;
+
+    // Keep base loops unconditionally; for synthesized candidates keep clean low-support ones
+    const numGroupsTouched = pa.byGroup.size;
+    if (expr.type !== 'base' && pa.totalAffectedPieces > 8 && numGroupsTouched > 1) {
+      return null;
+    }
+
+    const entry = {
+      expr,
+      state,
+      stateKey,
+      pa,
+      numGroupsTouched,
+      maxPowerChecked: existing ? existing.maxPowerChecked : 0,
+    };
+    bestByState.set(stateKey, entry);
+    return entry;
+  };
+
+  const considerWithPowers = (expr, state, maxOrder) => {
+    const entry = consider(expr, state);
+    // If an already-cheaper entry with the exact same state already checked powers up to maxOrder, skip!
+    if (entry && entry.expr !== expr && entry.maxPowerChecked >= maxOrder) {
+      return entry;
+    }
+    if (entry && maxOrder > entry.maxPowerChecked) {
+      entry.maxPowerChecked = maxOrder;
+    }
+    // Even if `expr` touches > 8 pieces across multiple groups (or displaces centers
+    // via a slice move) and wasn't stored directly, its canceling powers (expr)^k
+    // can return centers home and collapse to a pure low-support cycle or flip!
+    const onlyReducing = !entry || entry.pa.totalAffectedPieces > 8;
+    const divs = computeSmallOrderAndPowers(state, maxOrder, { onlyReducing });
+    for (let d = 0; d < divs.length; d++) {
+      const k = divs[d];
+      if (expr.type !== 'base' && expr.estMoves * k > 180) continue;
+      consider(makePowerExpr(expr, k), powerCompact(state, k));
+    }
+    return entry;
+  };
+
+  // 2a. Base loops + their canceling powers
+  for (const b of basePool) {
+    if (b.isSliceBase) continue;
+    consider(b.expr, b.state);
+    const divs = computeSmallOrderAndPowers(b.state, 60);
+    for (const k of divs) {
+      consider(makePowerExpr(b.expr, k), powerCompact(b.state, k));
+    }
+  }
+
+  if (onProgress) {
+    onProgress({ phase: 'synthesize', detail: `Synthesizing commutators from ${basePool.length} loops...` });
+  }
+
+  // 2b. First-level commutators [A, B] + canceling powers ([A, B])k
+  const commSlice = basePool.slice(0, budget.commLimit);
+  for (let i = 0; i < commSlice.length; i++) {
+    const a = commSlice[i];
+    for (let j = i + 1; j < commSlice.length; j++) {
+      const b = commSlice[j];
+
+      const c1 = commutatorCompact(a.state, b.state, a.invState, b.invState);
+      considerWithPowers(makeCommExpr(a.expr, b.expr, false), c1, 36);
+
+      if (i < budget.commInvLimit && j < budget.commInvLimit) {
+        const c2 = commutatorCompact(a.state, b.invState, a.invState, b.state);
+        considerWithPowers(makeCommExpr(a.expr, b.expr, true), c2, 24);
+      }
+    }
+  }
+
+  // 2c. Products (A)(B) & their canceling powers
+  const prodSlice = basePool.slice(0, budget.prodLimit);
+  for (let i = 0; i < prodSlice.length; i++) {
+    const a = prodSlice[i];
+    for (let j = i + 1; j < prodSlice.length; j++) {
+      const b = prodSlice[j];
+      const pState = composeCompact(a.state, b.state);
+      considerWithPowers(makeProductExpr(a.expr, b.expr), pState, 30);
+    }
+  }
+
+  if (onProgress) {
+    onProgress({ phase: 'refine', detail: 'Refining clean stage algorithms...' });
+  }
+
+  // 2d. Stratified level-2 commutators: ensure pure orientation-in-place algs per group
+  // (up to 8 pieces, e.g. 6-edge flips like (F · L' U L) × 5 -> 2-edge flip via [alg, L])
+  // and per-group pure cycles aren't crowded out of cleanPool.
+  const allBest = Array.from(bestByState.values());
+  const allSmall = allBest.filter(
+    (e) => e.pa.totalAffectedPieces >= 2 && e.pa.totalAffectedPieces <= 6,
+  );
+  const cleanChosen = new Set();
+  const cleanList = [];
+  const addClean = (e) => {
+    if (cleanChosen.has(e)) return false;
+    cleanChosen.add(e);
+    cleanList.push(e);
+    return true;
+  };
+
+  // Reserve up to 4 slots PER group for pure in-place orientation candidates (<= 8 pieces),
+  // preferring shortest cost so 20-30m 6-flips collapse directly into ~40-70m 2-flips!
+  for (const gk of allGroups) {
+    const pureOri = allBest
+      .filter((e) => {
+        if (e.numGroupsTouched !== 1 || e.pa.totalAffectedPieces > 8) return false;
+        const g = e.pa.byGroup.get(gk);
+        return g && g.cycles.length === 0 && g.inPlace.length > 0;
+      })
+      .sort((a, b) => a.expr.cost - b.expr.cost || a.pa.totalAffectedPieces - b.pa.totalAffectedPieces);
+    let added = 0;
+    for (let i = 0; i < pureOri.length && added < 4; i++) {
+      if (addClean(pureOri[i])) added++;
+    }
+  }
+
+  // Reserve slots for low-support in-place orientation candidates (even impure)
+  const oriCands = allSmall
+    .filter((e) => {
+      for (const g of e.pa.byGroup.values()) {
+        if (g.inPlace.length > 0) return true;
+      }
+      return false;
+    })
+    .sort((a, b) => a.pa.totalAffectedPieces - b.pa.totalAffectedPieces || a.expr.cost - b.expr.cost);
+  let oriAdded = 0;
+  for (let i = 0; i < oriCands.length && oriAdded < 6; i++) {
+    if (addClean(oriCands[i])) oriAdded++;
+  }
+
+  // Reserve slots per group for pure single-group candidates
+  for (const gk of allGroups) {
+    const pureGroup = allSmall
+      .filter((e) => e.numGroupsTouched === 1 && e.pa.byGroup.get(gk)?.affectedCount > 0)
+      .sort((a, b) => a.pa.totalAffectedPieces - b.pa.totalAffectedPieces || a.expr.cost - b.expr.cost);
+    let added = 0;
+    for (let i = 0; i < pureGroup.length && added < 4; i++) {
+      if (addClean(pureGroup[i])) added++;
+    }
+  }
+
+  // Fill remaining slots with lowest-support / lowest-cost candidates
+  allSmall.sort((a, b) => a.pa.totalAffectedPieces - b.pa.totalAffectedPieces || a.expr.cost - b.expr.cost);
+  const cleanLimit = budget.nestedCleanLimit + 10;
+  for (let i = 0; i < allSmall.length && cleanList.length < cleanLimit; i++) {
+    addClean(allSmall[i]);
+  }
+
+  const cleanPool = cleanList.map((e) => ({ ...e, invState: invertCompact(e.state) }));
+  const nestedBases = basePool.slice(0, budget.nestedBaseLimit);
+  for (const clean of cleanPool) {
+    for (let j = 0; j < nestedBases.length; j++) {
+      const b = nestedBases[j];
+      const cState = commutatorCompact(clean.state, b.state, clean.invState, b.invState);
+      considerWithPowers(makeCommExpr(clean.expr, b.expr, false), cState, 18);
+    }
+  }
+
+  // 2e. Orientation-extraction pass (fast < 1ms):
+  //   (i) Multiply same-support pure cycles/swaps (cancels permutation -> pure 2-flip / 2-twist!)
+  //  (ii) If edges or corners still lack a short pure flip/twist, multiply pairs of short
+  //       1-level commutators (including longer base-loop commutators up to 36m).
+  const hasShortPureOri = (gk) => {
+    for (const e of bestByState.values()) {
+      if (e.numGroupsTouched !== 1) continue;
+      const g = e.pa.byGroup.get(gk);
+      if (g && g.cycles.length === 0 && g.inPlace.length > 0 && e.expr.estMoves <= 36) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (const gk of ['edges', 'corners']) {
+    if (!allGroups.has(gk) || hasShortPureOri(gk)) continue;
+    const bySupport = new Map();
+    for (const e of bestByState.values()) {
+      if (e.numGroupsTouched !== 1 || e.pa.totalAffectedPieces > 4) continue;
+      const g = e.pa.byGroup.get(gk);
+      if (!g || g.affectedCount === 0 || g.cycles.length === 0) continue;
+      const ids = [];
+      for (const ch of g.cycles) for (const p of ch) ids.push(p.id);
+      for (const p of g.inPlace) ids.push(p.id);
+      ids.sort((a, b) => a - b);
+      const supKey = ids.join(',');
+      let list = bySupport.get(supKey);
+      if (!list) {
+        list = [];
+        bySupport.set(supKey, list);
+      }
+      if (list.length < 10) list.push(e);
+    }
+
+    for (const list of bySupport.values()) {
+      if (list.length < 2) continue;
+      const withInv = list.map((e) => ({ ...e, invState: invertCompact(e.state) }));
+      for (let i = 0; i < withInv.length; i++) {
+        for (let j = i + 1; j < withInv.length; j++) {
+          const a = withInv[i];
+          const b = withInv[j];
+          consider(makeProductExpr(a.expr, b.expr, false), composeCompact(a.state, b.state));
+          consider(makeProductExpr(a.expr, b.expr, true), composeCompact(a.state, b.invState));
+        }
+      }
+    }
+  }
+
+  const needsEdgeOri = allGroups.has('edges') && !hasShortPureOri('edges');
+  const needsCornerOri = allGroups.has('corners') && !hasShortPureOri('corners');
+  if (needsEdgeOri || needsCornerOri) {
+    const shortComms = Array.from(bestByState.values())
+      .filter((e) => e.expr.type === 'comm' && e.expr.estMoves <= 36)
+      .sort((a, b) => a.expr.estMoves - b.expr.estMoves || a.expr.cost - b.expr.cost)
+      .slice(0, isDeep ? 44 : 36)
+      .map((e) => ({ ...e, invState: invertCompact(e.state) }));
+
+    for (let i = 0; i < shortComms.length; i++) {
+      const a = shortComms[i];
+      for (let j = i + 1; j < shortComms.length; j++) {
+        const b = shortComms[j];
+        considerWithPowers(makeProductExpr(a.expr, b.expr, false), composeCompact(a.state, b.state), 24);
+        if (i < 22 && j < 22) {
+          considerWithPowers(makeProductExpr(a.expr, b.expr, true), composeCompact(a.state, b.invState), 24);
+        }
+      }
+    }
+  }
+
+  // 3. Cheapest-First Symmetry + Inverse Orbit Deduplication
+  // Sorting by cost ascending first means we only conjugate the surviving
+  // minimum-cost orbit representatives instead of every intermediate candidate.
+  const auts = getShapeAutomorphisms(cube);
+  const sortedEntries = Array.from(bestByState.values());
+  for (let i = 0; i < sortedEntries.length; i++) {
+    for (const g of sortedEntries[i].pa.byGroup.values()) {
+      for (const ch of g.cycles) for (const p of ch) movedPieceIds.add(p.id);
+      for (const p of g.inPlace) movedPieceIds.add(p.id);
+    }
+  }
+  sortedEntries.sort((a, b) => a.expr.cost - b.expr.cost || a.stateKey.localeCompare(b.stateKey));
+
+  const seenOrbitStates = new Set();
+  const survivors = [];
+
+  for (let eIdx = 0; eIdx < sortedEntries.length; eIdx++) {
+    const entry = sortedEntries[eIdx];
+    if (seenOrbitStates.has(entry.stateKey)) continue;
+    survivors.push(entry);
+
+    const inv = invertCompact(entry.state);
+    if (auts.length === 1) {
+      seenOrbitStates.add(entry.stateKey);
+      seenOrbitStates.add(serializeCompact(inv));
+    } else {
+      for (let i = 0; i < auts.length; i++) {
+        const sym = auts[i];
+        seenOrbitStates.add(serializeCompact(conjugateCompactSym(entry.state, sym)));
+        seenOrbitStates.add(serializeCompact(conjugateCompactSym(inv, sym)));
+      }
+    }
+  }
+
+  // Build default stage order: movable bandaged block groups (largest first) -> free corners -> free edges
+  const groupInfoMap = new Map();
+  for (const p of decomp.pieces) {
+    let info = groupInfoMap.get(p.groupKey);
+    if (!info) {
+      info = {
+        groupKey: p.groupKey,
+        groupLabel: p.groupLabel,
+        singularLabel: p.singularLabel,
+        pluralLabel: p.pluralLabel,
+        kind: p.kind,
+        pieceSize: p.size,
+        allPieces: [],
+        movablePieces: [],
+        stuckPieces: [],
+      };
+      groupInfoMap.set(p.groupKey, info);
+    }
+    info.allPieces.push(p);
+    if (movedPieceIds.has(p.id)) info.movablePieces.push(p);
+    else info.stuckPieces.push(p);
+  }
+
+  // Fold any group with 0 movable pieces into the fixed/locked note instead of
+  // rendering an empty numbered solving stage.
+  const empiricallyFixedBlocks = [...decomp.fixedBlocks];
+  const activeGroups = [];
+  for (const info of groupInfoMap.values()) {
+    if (info.movablePieces.length === 0) {
+      if (info.kind === 'block') {
+        for (const p of info.allPieces) {
+          empiricallyFixedBlocks.push({
+            shape: p.shape,
+            size: p.size,
+            label: `${p.shape} (${p.name})`,
+            cubieIndices: p.cubieIndices,
+          });
+        }
+      } else {
+        const names = info.allPieces.map((p) => p.name).join(', ');
+        const noun = info.allPieces.length === 1 ? info.singularLabel : info.pluralLabel;
+        empiricallyFixedBlocks.push({
+          shape: '1×1×1',
+          size: 1,
+          label: `${info.allPieces.length} ${noun} (${names})`,
+          cubieIndices: [],
+        });
+      }
+      continue;
+    }
+    activeGroups.push(info);
+  }
+
+  // Default solve order: movable blocks (largest first) -> free corners -> free edges
+  activeGroups.sort((a, b) => {
+    const rank = (g) => (g.kind === 'block' ? 0 : g.kind === 'corner' ? 1 : 2);
+    if (rank(a) !== rank(b)) return rank(a) - rank(b);
+    if (b.pieceSize !== a.pieceSize) return b.pieceSize - a.pieceSize;
+    return a.groupLabel.localeCompare(b.groupLabel);
+  });
+
+  // Precompute per-group piece symmetry classes (Aut(cube)) and easy-setup reachability
+  // classes (Aut(cube) + shape-preserving single face turns). Both are plain objects so
+  // they serialize cleanly across Worker.postMessage.
+  const applySymMat = (mat, v) => [
+    mat[0][0] * v[0] + mat[0][1] * v[1] + mat[0][2] * v[2],
+    mat[1][0] * v[0] + mat[1][1] * v[1] + mat[1][2] * v[2],
+    mat[2][0] * v[0] + mat[2][1] * v[1] + mat[2][2] * v[2],
+  ];
+
+  const shapePreservingSingleStates = [];
+  const easySetupMoves = [];
+  for (let f = 0; f < FACES.length; f++) {
+    const face = FACES[f];
+    if ((cube & BLOCKERS[face]) !== 0n) continue;
+    const t1 = applyQuarterTurn(cube, face);
+    if (t1 === cube) {
+      shapePreservingSingleStates.push(getCompactStateAfterMoves([face]));
+      easySetupMoves.push(face, `${face}2`, `${face}'`);
+    } else {
+      const t2 = applyQuarterTurn(t1, face);
+      if (t2 === cube) {
+        shapePreservingSingleStates.push(getCompactStateAfterMoves([`${face}2`]));
+        easySetupMoves.push(`${face}2`);
+      }
+    }
+  }
+
+  const buildClassMap = (groupPieces, includeAut, includeEasyTurns) => {
+    const parent = new Map();
+    const find = (x) => {
+      if (!parent.has(x)) parent.set(x, x);
+      while (parent.get(x) !== x) {
+        parent.set(x, parent.get(parent.get(x)));
+        x = parent.get(x);
+      }
+      return x;
+    };
+    const union = (a, b) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent.set(ra, rb);
+    };
+
+    for (const p of groupPieces) {
+      find(p.name);
+      // Optionally connect pieces related by shape automorphisms Aut(cube)
+      if (includeAut) {
+        for (let i = 0; i < auts.length; i++) {
+          const sym = auts[i];
+          if (sym.isIdentity) continue;
+          const mappedPos = applySymMat(sym.mat, SOLVED_CUBIES[p.anchorCubieIdx].home);
+          const mappedIdx = CUBIE_INDEX_BY_KEY.get(posKey(mappedPos));
+          const target = decomp.pieceByCubieIdx[mappedIdx];
+          if (target && target.groupKey === p.groupKey) {
+            union(p.name, target.name);
+          }
+        }
+      }
+      // Optionally connect pieces movable into each other via 1-move shape-preserving turns
+      if (includeEasyTurns) {
+        for (let i = 0; i < shapePreservingSingleStates.length; i++) {
+          const st = shapePreservingSingleStates[i];
+          const target = decomp.pieceByCubieIdx[st.perm[p.anchorCubieIdx]];
+          if (target && target.groupKey === p.groupKey) {
+            union(p.name, target.name);
+          }
+        }
+      }
+    }
+
+    const rootToId = new Map();
+    const out = {};
+    for (const p of groupPieces) {
+      const r = find(p.name);
+      let id = rootToId.get(r);
+      if (id === undefined) {
+        id = rootToId.size;
+        rootToId.set(r, id);
+      }
+      out[p.name] = id;
+    }
+    return out;
+  };
+
+  // Deduplicated Aut(cube) piece-name permutation maps per group so connectivity
+  // checking conjugates cycles by Aut(cube) instead of falsely merging orbit points.
+  const buildSymMaps = (groupPieces) => {
+    const seen = new Set();
+    const maps = [];
+    for (let i = 0; i < auts.length; i++) {
+      const sym = auts[i];
+      const map = {};
+      const keyParts = [];
+      for (let j = 0; j < groupPieces.length; j++) {
+        const p = groupPieces[j];
+        const mappedPos = applySymMat(sym.mat, SOLVED_CUBIES[p.anchorCubieIdx].home);
+        const mappedIdx = CUBIE_INDEX_BY_KEY.get(posKey(mappedPos));
+        const target = decomp.pieceByCubieIdx[mappedIdx];
+        const img = target && target.groupKey === p.groupKey ? target.name : p.name;
+        map[p.name] = img;
+        keyParts.push(img);
+      }
+      const key = keyParts.join(',');
+      if (!seen.has(key)) {
+        seen.add(key);
+        maps.push(map);
+      }
+    }
+    return maps;
+  };
+
+  const buildMoveEasyMaps = (groupPieces) => {
+    const seen = new Set();
+    const maps = [];
+    for (let i = 0; i < shapePreservingSingleStates.length; i++) {
+      const st = shapePreservingSingleStates[i];
+      const map = {};
+      const keyParts = [];
+      let movesAny = false;
+      for (let j = 0; j < groupPieces.length; j++) {
+        const p = groupPieces[j];
+        const target = decomp.pieceByCubieIdx[st.perm[p.anchorCubieIdx]];
+        const img = target && target.groupKey === p.groupKey ? target.name : p.name;
+        if (img !== p.name) movesAny = true;
+        map[p.name] = img;
+        keyParts.push(img);
+      }
+      if (!movesAny) continue;
+      const key = keyParts.join(',');
+      if (!seen.has(key)) {
+        seen.add(key);
+        maps.push(map);
+      }
+    }
+    return maps;
+  };
+
+  const naturalStageOrder = activeGroups.map((g) => g.groupKey);
+  const stageMeta = Object.fromEntries(
+    activeGroups.map((g) => [
+      g.groupKey,
+      {
+        groupKey: g.groupKey,
+        groupLabel: g.groupLabel,
+        singularLabel: g.singularLabel,
+        pluralLabel: g.pluralLabel,
+        kind: g.kind,
+        totalCount: g.allPieces.length,
+        movableCount: g.movablePieces.length,
+        stuckNames: g.stuckPieces.map((p) => p.name),
+        pieceNames: g.allPieces.map((p) => p.name),
+        symClassByName: buildClassMap(g.allPieces, true, false),
+        easyClassByName: buildClassMap(g.allPieces, true, true),
+        moveEasyClassByName: buildClassMap(g.allPieces, false, true),
+        symMaps: buildSymMaps(g.allPieces),
+        moveEasyMaps: buildMoveEasyMaps(g.allPieces),
+      },
+    ]),
+  );
+
+  // Reachability- & parity-preserving Pareto pruning before expanding rawMoves:
+  // `survivors` is already sorted by `expr.cost` ascending. We keep:
+  //   1. Up to 2 lowest-cost candidates per exact (touched groups + role + affectedCount) signature,
+  //   2. Any candidate that covers a NEW piece OR merges two piece-connectivity components
+  //      for its exact groupMask (guaranteeing disjoint orbits & bridging algs survive),
+  //   3. The cheapest candidate for each distinct stage parity vector (guaranteeing odd-parity
+  //      generators survive for every stage),
+  //   4. The lowest-totalAffectedPieces fallback per touched group.
+  const prunedSurvivors = [];
+  const sigCounts = new Map();
+  const coveredPiecesByMask = new Map(); // `${groupMask}#${gk}` -> Set<pieceId>
+  const bridgeUfByMask = new Map();      // `${groupMask}#${gk}` -> Map<pieceId, pieceId>
+  const seenParityVecs = new Set();
+  const coupledBestByGroup = new Map();
+  const keptSet = new Set();
+
+  const ufFindMap = (map, x) => {
+    if (!map.has(x)) map.set(x, x);
+    while (map.get(x) !== x) {
+      map.set(x, map.get(map.get(x)));
+      x = map.get(x);
+    }
+    return x;
+  };
+
+  // Detect exact GF(2) bar-roll homomorphisms on parallel 3×1×1 blocks (2C1E0M):
+  // On puzzles like 2 Edges and Equator, rolling all bars 90° around their long axis
+  // produces an even cubie permutation yet forms an independent Z/2Z parity bit.
+  const barRollSpecs = [];
+  const barGroupKey = 'block:3×1×1:2C1E0M';
+  if (stageMeta[barGroupKey] && stageMeta[barGroupKey].movableCount > 0) {
+    const barsByAxis = [[], [], []];
+    for (const p of decomp.pieces) {
+      if (p.groupKey !== barGroupKey || !movedPieceIds.has(p.id)) continue;
+      const edgeIdx = p.cubieIndices.find((ci) => CUBIE_MANHATTAN[ci] === 2);
+      if (edgeIdx === undefined) continue;
+      const h = SOLVED_CUBIES[edgeIdx].home;
+      const ax = h[0] === 0 ? 0 : h[1] === 0 ? 1 : 2;
+      barsByAxis[ax].push(edgeIdx);
+    }
+    for (let ax = 0; ax < 3; ax++) {
+      const edgeIdxs = barsByAxis[ax];
+      if (edgeIdxs.length === 0) continue;
+      let staysParallel = true;
+      let alwaysUniform = true;
+      for (let i = 0; i < survivors.length; i++) {
+        const rot = survivors[i].state.rot;
+        const r0 = COMPACT_ROT_AXIS_ROLL[rot[edgeIdxs[0]] * 3 + ax];
+        if (r0 === 2) {
+          staysParallel = false;
+          break;
+        }
+        for (let k = 1; k < edgeIdxs.length; k++) {
+          const rk = COMPACT_ROT_AXIS_ROLL[rot[edgeIdxs[k]] * 3 + ax];
+          if (rk === 2) {
+            staysParallel = false;
+            break;
+          }
+          if (rk !== r0) alwaysUniform = false;
+        }
+        if (!staysParallel) break;
+      }
+      if (staysParallel) {
+        barRollSpecs.push({ ax, edgeIdxs, uniform: alwaysUniform });
+      }
+    }
+  }
+
+  const computeExtraParityBits = (state) => {
+    if (barRollSpecs.length === 0) return 0;
+    const rot = state.rot;
+    let bits = 0;
+    for (let s = 0; s < barRollSpecs.length; s++) {
+      const { ax, edgeIdxs, uniform } = barRollSpecs[s];
+      let bit = 0;
+      if (uniform) {
+        bit = COMPACT_ROT_AXIS_ROLL[rot[edgeIdxs[0]] * 3 + ax] & 1;
+      } else {
+        for (let k = 0; k < edgeIdxs.length; k++) {
+          bit ^= COMPACT_ROT_AXIS_ROLL[rot[edgeIdxs[k]] * 3 + ax] & 1;
+        }
+      }
+      if (bit) bits |= 1 << s;
+    }
+    return bits;
+  };
+
+  // Pack exact GF(3) U/D corner twists (2 bits per corner in `cornerPieces` order)
+  // so Pareto pruning and curateStages can detect diagonal-only 2-corner twist traps
+  // (e.g. a 4-corner face where diagonal twists only span 9 of 27 orientations, index 3).
+  const cornerPieces = decomp.pieces.filter((p) => p.groupKey === 'corners');
+  const packCornerTwists = (state) => {
+    if (cornerPieces.length === 0) return 0;
+    const perm = state.perm;
+    const rot = state.rot;
+    let packed = 0;
+    for (let i = 0; i < cornerPieces.length; i++) {
+      const ci = cornerPieces[i].anchorCubieIdx;
+      const dst = perm[ci];
+      const tw = COMPACT_CORNER_TWIST[rot[ci] * 2 + CUBIE_CHIRALITY[dst]];
+      if (tw) packed |= tw << (i * 2);
+    }
+    return packed;
+  };
+
+  const gf3BasisByMask = new Map();
+  const hasTwistingMoverByMask = new Set();
+
+  const insertGF3Packed = (packed, n, basis) => {
+    if (packed === 0) return false;
+    const v = new Uint8Array(n);
+    for (let i = 0; i < n; i++) v[i] = (packed >> (i * 2)) & 3;
+    return insertGF3Vec(v, basis);
+  };
+
+  for (let i = 0; i < survivors.length; i++) {
+    const entry = survivors[i];
+    const parts = [];
+    const touchedKeys = [];
+    let parityBits = 0;
+    for (let gIdx = 0; gIdx < naturalStageOrder.length; gIdx++) {
+      const gk = naturalStageOrder[gIdx];
+      const g = entry.pa.byGroup.get(gk);
+      if (!g || g.affectedCount === 0) continue;
+      parts.push(`${gk}:${classifyStageRole(g)}:${g.affectedCount}`);
+      touchedKeys.push(gk);
+      let odd = 0;
+      for (let ci = 0; ci < g.cycles.length; ci++) {
+        odd ^= (g.cycles[ci].length - 1) & 1;
+      }
+      if (gk === 'block:3×1×1:0C2E1M') {
+        odd ^= g.inPlace.length & 1;
+      }
+      if (odd) parityBits |= 1 << gIdx;
+    }
+    const extraParityBits = computeExtraParityBits(entry.state);
+    entry.extraParityBits = extraParityBits;
+    if (extraParityBits) {
+      parityBits |= extraParityBits << naturalStageOrder.length;
+    }
+    const cornerTwistPacked = entry.pa.byGroup.get('corners')?.affectedCount
+      ? packCornerTwists(entry.state)
+      : 0;
+    entry.cornerTwistPacked = cornerTwistPacked;
+
+    parts.sort();
+    touchedKeys.sort();
+    const sig = parts.join('|');
+    const groupMask = touchedKeys.join(',');
+
+    let keep = false;
+    const c = sigCounts.get(sig) || 0;
+    if (c < 2) {
+      sigCounts.set(sig, c + 1);
+      keep = true;
+    }
+
+    // Preserve GF(3)-independent pure corner twists (so adjacent 2-twists aren't pruned
+    // behind two cheaper diagonal 2-twists!) and at least one twisting mover per groupMask.
+    if (cornerTwistPacked !== 0) {
+      const cg = entry.pa.byGroup.get('corners');
+      if (cg && cg.cycles.length === 0) {
+        let basis = gf3BasisByMask.get(groupMask);
+        if (!basis) {
+          basis = [];
+          gf3BasisByMask.set(groupMask, basis);
+        }
+        if (insertGF3Packed(cornerTwistPacked, cornerPieces.length, basis)) {
+          keep = true;
+        }
+      } else if (!hasTwistingMoverByMask.has(groupMask)) {
+        hasTwistingMoverByMask.add(groupMask);
+        keep = true;
+      }
+    }
+
+    // Keep cheapest candidate for every distinct (groupMask, parityBits) so every stage
+    // ordering has access to all reachable GF(2) parity vectors!
+    if (parityBits !== 0) {
+      const pKey = `${groupMask}#${parityBits}`;
+      if (!seenParityVecs.has(pKey)) {
+        seenParityVecs.add(pKey);
+        keep = true;
+      }
+    }
+
+    // Keep any candidate that touches a new piece OR bridges two piece components for groupMask
+    for (const [gk, g] of entry.pa.byGroup.entries()) {
+      if (g.affectedCount === 0) continue;
+      const maskKey = `${groupMask}#${gk}`;
+      let seenPieces = coveredPiecesByMask.get(maskKey);
+      if (!seenPieces) {
+        seenPieces = new Set();
+        coveredPiecesByMask.set(maskKey, seenPieces);
+      }
+      let bMap = bridgeUfByMask.get(maskKey);
+      if (!bMap) {
+        bMap = new Map();
+        bridgeUfByMask.set(maskKey, bMap);
+      }
+
+      let addsNew = false;
+      for (const ch of g.cycles) {
+        const r0 = ufFindMap(bMap, ch[0].id);
+        if (!seenPieces.has(ch[0].id)) addsNew = true;
+        for (let k = 1; k < ch.length; k++) {
+          if (!seenPieces.has(ch[k].id)) addsNew = true;
+          const rk = ufFindMap(bMap, ch[k].id);
+          if (rk !== r0) {
+            bMap.set(rk, r0);
+            addsNew = true;
+          }
+        }
+      }
+      for (const p of g.inPlace) {
+        if (!seenPieces.has(p.id)) addsNew = true;
+      }
+      if (addsNew) {
+        keep = true;
+        for (const ch of g.cycles) for (const p of ch) seenPieces.add(p.id);
+        for (const p of g.inPlace) seenPieces.add(p.id);
+      }
+    }
+
+    if (keep) {
+      prunedSurvivors.push(entry);
+      keptSet.add(entry);
+    }
+
+    // Track lowest-totalAffectedPieces fallback per touched group
+    for (const [gk, g] of entry.pa.byGroup.entries()) {
+      if (g.affectedCount === 0) continue;
+      const cur = coupledBestByGroup.get(gk);
+      if (!cur || entry.pa.totalAffectedPieces < cur.pa.totalAffectedPieces) {
+        coupledBestByGroup.set(gk, entry);
+      }
+    }
+  }
+
+  for (const fb of coupledBestByGroup.values()) {
+    if (!keptSet.has(fb)) {
+      keptSet.add(fb);
+      prunedSurvivors.push(fb);
+    }
+  }
+
+  // Materialize serializable candidates (plain objects for Worker postMessage!)
+  const candidates = [];
+  for (const entry of prunedSurvivors) {
+    const rawMoves = expandExprMoves(entry.expr);
+    if (rawMoves.length === 0) continue;
+
+    // Serialize per-group summary cleanly
+    const groupEffects = {};
+    for (const [gk, g] of entry.pa.byGroup.entries()) {
+      if (g.affectedCount === 0) continue;
+      groupEffects[gk] = {
+        cycles: g.cycles.map((ch) => ch.map((p) => p.name)),
+        inPlace: g.inPlace.map((p) => p.name),
+        affectedCount: g.affectedCount,
+      };
+    }
+
+    candidates.push({
+      exprText: formatExprText(entry.expr),
+      exprType: entry.expr.type,
+      cost: entry.expr.cost,
+      rawMoves,
+      totalAffectedPieces: entry.pa.totalAffectedPieces,
+      groupEffects,
+      extraParityBits: entry.extraParityBits || 0,
+      cornerTwistPacked: entry.cornerTwistPacked || 0,
+    });
+  }
+
+  candidates.sort((a, b) => a.totalAffectedPieces - b.totalAffectedPieces || a.cost - b.cost);
+
+  const defaultStageOrder = chooseBestStageOrder(naturalStageOrder, stageMeta, candidates);
+
+  return {
+    status: 'ready',
+    depth,
+    cubeHex: '0x' + cube.toString(16),
+    fixedBlockLabels: empiricallyFixedBlocks.map((b) => b.label),
+    stageMeta,
+    autSymIds: auts.map((s) => s.id),
+    easySetupMoves,
+    defaultStageOrder,
+    candidates,
+    baseLoopCount: harvested.length,
+    synthesizedCount: survivors.length,
+  };
+}
+
+function generatePermutations(arr) {
+  if (arr.length <= 1) return [arr];
+  const out = [];
+  for (let i = 0; i < arr.length; i++) {
+    const rest = arr.slice(0, i).concat(arr.slice(i + 1));
+    const sub = generatePermutations(rest);
+    for (let j = 0; j < sub.length; j++) {
+      out.push([arr[i], ...sub[j]]);
+    }
+  }
+  return out;
+}
+
+function countOrderInversions(order, naturalIndex) {
+  let inv = 0;
+  for (let i = 0; i < order.length; i++) {
+    const a = naturalIndex.get(order[i]);
+    for (let j = i + 1; j < order.length; j++) {
+      if (a > naturalIndex.get(order[j])) inv++;
+    }
+  }
+  return inv;
+}
+
+// Precomputed exact 48-facelet (8*3 corner + 12*2 edge stickers) permutation tables
+// for all 18 outer face moves and all 48 octahedral symmetries (~1ms one-time init).
+const FACELET_SLOTS = [];
+const FACELET_SLOT_IDX = new Map();
+for (let ci = 0; ci < SOLVED_CUBIES.length; ci++) {
+  const c = SOLVED_CUBIES[ci];
+  if (Math.abs(c.home[0]) + Math.abs(c.home[1]) + Math.abs(c.home[2]) < 2) continue;
+  const pk = `${c.home[0]},${c.home[1]},${c.home[2]}`;
+  for (const dir of Object.keys(c.stickers).sort()) {
+    FACELET_SLOT_IDX.set(`${pk}:${dir}`, FACELET_SLOTS.length);
+    FACELET_SLOTS.push({ pos: c.home, dir });
+  }
+}
+const ID48 = Uint8Array.from({ length: 48 }, (_, i) => i);
+function mul48(a, b) {
+  const o = new Uint8Array(48);
+  for (let i = 0; i < 48; i++) o[i] = b[a[i]];
+  return o;
+}
+function inv48(a) {
+  const o = new Uint8Array(48);
+  for (let i = 0; i < 48; i++) o[a[i]] = i;
+  return o;
+}
+function conj48(g, gInv, x) {
+  return mul48(mul48(g, x), gInv);
+}
+function stateToPerm48(state) {
+  const perm = new Uint8Array(48);
+  for (let i = 0; i < state.cubies.length; i++) {
+    const c = state.cubies[i];
+    if (Math.abs(c.home[0]) + Math.abs(c.home[1]) + Math.abs(c.home[2]) < 2) continue;
+    const hpk = `${c.home[0]},${c.home[1]},${c.home[2]}`;
+    const ppk = `${c.pos[0]},${c.pos[1]},${c.pos[2]}`;
+    for (const [newDir, origFace] of Object.entries(c.stickers)) {
+      perm[FACELET_SLOT_IDX.get(`${hpk}:${origFace}`)] = FACELET_SLOT_IDX.get(`${ppk}:${newDir}`);
+    }
+  }
+  return perm;
+}
+const MOVE_PERM48 = Object.fromEntries(
+  FACES.flatMap((f) => [
+    [f, stateToPerm48(getStateAfterMoves([f], 1))],
+    [`${f}2`, stateToPerm48(getStateAfterMoves([`${f}2`], 1))],
+    [`${f}'`, stateToPerm48(getStateAfterMoves([`${f}'`], 1))],
+  ]),
+);
+const SYM_PERM48 = CUBE_SYMMETRIES.map((sym) => {
+  const m = sym.mat;
+  const fMap = sym.faceMap;
+  const perm = new Uint8Array(48);
+  for (let i = 0; i < 48; i++) {
+    const { pos, dir } = FACELET_SLOTS[i];
+    const np = [
+      m[0][0] * pos[0] + m[0][1] * pos[1] + m[0][2] * pos[2],
+      m[1][0] * pos[0] + m[1][1] * pos[1] + m[1][2] * pos[2],
+      m[2][0] * pos[0] + m[2][1] * pos[1] + m[2][2] * pos[2],
+    ];
+    perm[i] = FACELET_SLOT_IDX.get(`${np[0]},${np[1]},${np[2]}:${fMap[dir]}`);
+  }
+  return { p: perm, inv: inv48(perm) };
+});
+function movesToPerm48(moves) {
+  const outer = expandSlicesToOuterMoves(moves).moves;
+  let cur = ID48;
+  for (let i = 0; i < outer.length; i++) {
+    cur = mul48(cur, MOVE_PERM48[outer[i]]);
+  }
+  return cur;
+}
+
+// Fast exact Schreier-Sims BSGS on n points using flat arrays, cached transversal
+// inverses, scratch buffers (zero allocations during sift/checks), and per-(lvl,pt)
+// generator cursors so Schreier pairs are never re-tested across closure iterations.
+function createStageBSGS(n) {
+  const id = new Uint8Array(n);
+  for (let i = 0; i < n; i++) id[i] = i;
+
+  const mulAlloc = (a, b) => {
+    const o = new Uint8Array(n);
+    for (let i = 0; i < n; i++) o[i] = b[a[i]];
+    return o;
+  };
+  const invAlloc = (a) => {
+    const o = new Uint8Array(n);
+    for (let i = 0; i < n; i++) o[a[i]] = i;
+    return o;
+  };
+  const isId = (a) => {
+    for (let i = 0; i < n; i++) if (a[i] !== i) return false;
+    return true;
+  };
+
+  // Scratch buffers reused across sift() and close() to avoid GC churn
+  const siftA = new Uint8Array(n);
+  const siftB = new Uint8Array(n);
+  const schBuf = new Uint8Array(n);
+
+  const base = [];
+  const gens = [];
+  const trans = [];
+  const transInv = [];
+  const orbitPts = [];
+  const checkedGens = []; // checkedGens[lvl][pt] = # of gens[lvl] already tested against pt
+
+  const extendOrbit = (lvl, newGen) => {
+    const tr = trans[lvl];
+    const trInv = transInv[lvl];
+    const pts = orbitPts[lvl];
+    const queue = [];
+    const oldLen = pts.length;
+    for (let i = 0; i < oldLen; i++) {
+      const pt = pts[i];
+      const img = newGen[pt];
+      if (!tr[img]) {
+        const prod = mulAlloc(tr[pt], newGen);
+        tr[img] = prod;
+        trInv[img] = invAlloc(prod);
+        pts.push(img);
+        queue.push(img);
+      }
+    }
+    const gList = gens[lvl];
+    for (let q = 0; q < queue.length; q++) {
+      const pt = queue[q];
+      const u = tr[pt];
+      for (let i = 0; i < gList.length; i++) {
+        const g = gList[i];
+        const img = g[pt];
+        if (!tr[img]) {
+          const prod = mulAlloc(u, g);
+          tr[img] = prod;
+          trInv[img] = invAlloc(prod);
+          pts.push(img);
+          queue.push(img);
+        }
+      }
+    }
+  };
+
+  // Sifts `perm` into scratch buffer; returns { rem, dropLvl } where `rem` is a
+  // shared scratch view (caller must copy via slice() if retaining it!).
+  const siftInPlace = (perm) => {
+    let cur = siftA;
+    let next = siftB;
+    cur.set(perm);
+    for (let lvl = 0; lvl < base.length; lvl++) {
+      const uInv = transInv[lvl][cur[base[lvl]]];
+      if (!uInv) return { rem: cur, dropLvl: lvl };
+      for (let i = 0; i < n; i++) next[i] = uInv[cur[i]];
+      const tmp = cur;
+      cur = next;
+      next = tmp;
+    }
+    return { rem: cur, dropLvl: base.length };
+  };
+
+  const insertGen = (lvl, gView) => {
+    if (isId(gView)) return false;
+    const g = gView.slice();
+    if (lvl === base.length) {
+      let moved = -1;
+      for (let i = 0; i < n; i++) {
+        if (g[i] !== i) {
+          moved = i;
+          break;
+        }
+      }
+      base.push(moved);
+      gens.push([]);
+      const tr = new Array(n).fill(null);
+      const trInv = new Array(n).fill(null);
+      tr[moved] = id;
+      trInv[moved] = id;
+      trans.push(tr);
+      transInv.push(trInv);
+      orbitPts.push([moved]);
+      checkedGens.push(new Int32Array(n));
+    }
+    for (let k = 0; k <= lvl; k++) {
+      gens[k].push(g);
+      extendOrbit(k, g);
+    }
+    return true;
+  };
+
+  const close = () => {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let lvl = base.length - 1; lvl >= 0; lvl--) {
+        const pts = orbitPts[lvl];
+        const tr = trans[lvl];
+        const trInv = transInv[lvl];
+        const gList = gens[lvl];
+        const chk = checkedGens[lvl];
+        for (let t = 0; t < pts.length; t++) {
+          const pt = pts[t];
+          const u = tr[pt];
+          const startGi = chk[pt];
+          const endGi = gList.length;
+          if (startGi >= endGi) continue;
+          for (let gi = startGi; gi < endGi; gi++) {
+            chk[pt] = gi + 1;
+            const g = gList[gi];
+            const repInv = trInv[g[pt]];
+            // Fused sch = u * g * repInv into scratch buffer (zero allocations!)
+            let nonId = false;
+            for (let i = 0; i < n; i++) {
+              const v = repInv[g[u[i]]];
+              schBuf[i] = v;
+              if (v !== i) nonId = true;
+            }
+            if (!nonId) continue;
+            const { rem, dropLvl } = siftInPlace(schBuf);
+            if (!isId(rem)) {
+              insertGen(dropLvl, rem);
+              changed = true;
+              break;
+            }
+          }
+          if (changed) break;
+        }
+        if (changed) break;
+      }
+    }
+  };
+
+  return {
+    addGenerators(rawGens) {
+      let added = false;
+      for (let i = 0; i < rawGens.length; i++) {
+        const { rem, dropLvl } = siftInPlace(rawGens[i]);
+        if (!isId(rem)) {
+          insertGen(dropLvl, rem);
+          added = true;
+        }
+      }
+      if (added) close();
+      return added;
+    },
+    contains(perm) {
+      return isId(siftInPlace(perm).rem);
+    },
+  };
+}
+
+function insertGF3Vec(vec, basis) {
+  const n = vec.length;
+  const v = new Uint8Array(vec);
+  for (let i = 0; i < basis.length; i++) {
+    const { pivot, row } = basis[i];
+    const coeff = v[pivot];
+    if (coeff === 0) continue;
+    for (let j = pivot; j < n; j++) {
+      v[j] = (v[j] + 3 - ((coeff * row[j]) % 3)) % 3;
+    }
+  }
+  let pivot = -1;
+  for (let j = 0; j < n; j++) {
+    if (v[j] !== 0) {
+      pivot = j;
+      break;
+    }
+  }
+  if (pivot < 0) return false;
+  // Normalize leading entry to 1 (mod 3: inv(1)=1, inv(2)=2)
+  if (v[pivot] === 2) {
+    for (let j = pivot; j < n; j++) {
+      v[j] = (v[j] * 2) % 3;
+    }
+  }
+  basis.push({ pivot, row: v });
+  basis.sort((a, b) => a.pivot - b.pivot);
+  return true;
+}
+
+function computeGF3ClosureRank(packedList, n, permArrays) {
+  if (packedList.length === 0 || n === 0) return 0;
+  const basis = [];
+  const queue = [];
+  const tryAdd = (v) => {
+    if (insertGF3Vec(v, basis)) {
+      queue.push(v);
+    }
+  };
+  for (let i = 0; i < packedList.length; i++) {
+    const p = packedList[i];
+    if (p === 0) continue;
+    const v = new Uint8Array(n);
+    for (let j = 0; j < n; j++) v[j] = (p >> (j * 2)) & 3;
+    tryAdd(v);
+  }
+  for (let head = 0; head < queue.length; head++) {
+    const v = queue[head];
+    for (let pi = 0; pi < permArrays.length; pi++) {
+      const perm = permArrays[pi];
+      const pv = new Uint8Array(n);
+      for (let j = 0; j < n; j++) pv[perm[j]] = v[j];
+      tryAdd(pv);
+    }
+  }
+  return basis.length;
+}
+
+/**
+ * Pick the stage order minimizing coupled stages (and missing cycle coverage),
+ * breaking ties in favor of the natural blocks -> corners -> edges order.
+ */
+function chooseBestStageOrder(naturalOrder, stageMeta, candidates) {
+  if (naturalOrder.length <= 1 || naturalOrder.length > 5) {
+    return naturalOrder;
+  }
+
+  const naturalIndex = new Map(naturalOrder.map((k, i) => [k, i]));
+  const evalOrder = (ord) => {
+    const stages = curateStages(
+      { status: 'ready', stageMeta, candidates, defaultStageOrder: ord },
+      ord,
+      { skipGroupClosure: true },
+    );
+    let coupled = 0;
+    let bigCoupled = 0;
+    let uncoveredMovable = 0;
+    let noCycle = 0;
+    for (let i = 0; i < stages.length; i++) {
+      const s = stages[i];
+      const isCoupled = s.algorithms.some((a) => a.tag === 'coupled');
+      if (isCoupled) {
+        coupled++;
+        if (s.movableCount >= 3) bigCoupled++;
+      } else if (s.movableCount >= 2) {
+        // Count movable pieces that cannot be reached by any curated alg in this stage
+        // (even after Aut(cube) symmetries or 1-move shape-preserving setups) — catches
+        // stage orders like Lioh where an earlier stage locks one of a later stage's pieces!
+        const meta = stageMeta[s.stageKey];
+        const easyMap = meta.easyClassByName || {};
+        const coveredEasy = new Set();
+        for (const a of s.algorithms) {
+          const ge = a.groupEffects[s.stageKey];
+          if (!ge) continue;
+          for (const cyc of ge.cycles) {
+            for (const n of cyc) coveredEasy.add(easyMap[n] !== undefined ? easyMap[n] : n);
+          }
+          for (const n of ge.inPlace) {
+            coveredEasy.add(easyMap[n] !== undefined ? easyMap[n] : n);
+          }
+        }
+        const stuckSet = new Set(s.stuckNames);
+        for (const name of Object.keys(easyMap)) {
+          if (stuckSet.has(name)) continue;
+          const ec = easyMap[name];
+          if (!coveredEasy.has(ec)) uncoveredMovable++;
+        }
+      }
+      if (s.movableCount >= 3) {
+        const hasCycle = s.algorithms.some(
+          (a) => a.tag === '3-cycle' || a.tag === 'swap' || a.tag === '2+2 swap',
+        );
+        if (!hasCycle) noCycle++;
+      }
+    }
+    return {
+      coupled,
+      bigCoupled,
+      uncoveredMovable,
+      noCycle,
+      inversions: countOrderInversions(ord, naturalIndex),
+    };
+  };
+
+  const baseScore = evalOrder(naturalOrder);
+  if (baseScore.coupled === 0 && baseScore.uncoveredMovable === 0 && baseScore.noCycle === 0) {
+    return naturalOrder;
+  }
+
+  let bestOrder = naturalOrder;
+  let bestScore = baseScore;
+  const perms = generatePermutations(naturalOrder);
+  for (let i = 0; i < perms.length; i++) {
+    const ord = perms[i];
+    const sc = evalOrder(ord);
+    if (
+      sc.coupled < bestScore.coupled ||
+      (sc.coupled === bestScore.coupled && sc.bigCoupled < bestScore.bigCoupled) ||
+      (sc.coupled === bestScore.coupled &&
+        sc.bigCoupled === bestScore.bigCoupled &&
+        sc.uncoveredMovable < bestScore.uncoveredMovable) ||
+      (sc.coupled === bestScore.coupled &&
+        sc.bigCoupled === bestScore.bigCoupled &&
+        sc.uncoveredMovable === bestScore.uncoveredMovable &&
+        sc.noCycle < bestScore.noCycle) ||
+      (sc.coupled === bestScore.coupled &&
+        sc.bigCoupled === bestScore.bigCoupled &&
+        sc.uncoveredMovable === bestScore.uncoveredMovable &&
+        sc.noCycle === bestScore.noCycle &&
+        sc.inversions < bestScore.inversions)
+    ) {
+      bestOrder = ord;
+      bestScore = sc;
+    }
+  }
+  return bestOrder;
+}
+
+// --- Phase 3: Instant Stage Curation (Runs on Main Thread on Reorder!) ---
+
+function classifyStageRole(ge) {
+  const lens = ge.cycles.map((c) => c.length);
+  const ip = ge.inPlace.length;
+
+  if (lens.length === 1 && lens[0] === 3 && ip === 0) return '3-cycle';
+  if (lens.length === 0 && ip > 0) return 'orientation';
+  if (lens.length === 1 && lens[0] === 2 && ip === 0) return '2-swap';
+  if (lens.length === 2 && lens[0] === 2 && lens[1] === 2 && ip === 0) return 'double-swap';
+  return 'multi-cycle';
+}
+
+function describeStageAlgorithm(candidate, stageKey, stageMeta, laterStageKeys) {
+  const meta = stageMeta[stageKey];
+  const ge = candidate.groupEffects[stageKey];
+  const parts = [];
+
+  if (ge.cycles.length === 1 && ge.cycles[0].length === 3 && ge.inPlace.length === 0) {
+    parts.push(`Cycles 3 ${meta.pluralLabel}: ${ge.cycles[0].join(' → ')}`);
+  } else if (ge.cycles.length === 0 && ge.inPlace.length > 0) {
+    const verb =
+      meta.kind === 'corner'
+        ? 'Twists'
+        : meta.kind === 'edge'
+          ? 'Flips'
+          : 'Reorients';
+    const noun = ge.inPlace.length === 1 ? meta.singularLabel : meta.pluralLabel;
+    parts.push(`${verb} ${ge.inPlace.length} ${noun} in place: ${ge.inPlace.join(', ')}`);
+  } else if (
+    ge.cycles.length === 2 &&
+    ge.cycles[0].length === 2 &&
+    ge.cycles[1].length === 2 &&
+    ge.inPlace.length === 0
+  ) {
+    parts.push(
+      `Swaps 2 pairs of ${meta.pluralLabel}: ${ge.cycles[0].join(' ↔ ')}, ${ge.cycles[1].join(' ↔ ')}`,
+    );
+  } else if (ge.cycles.length === 1 && ge.cycles[0].length === 2 && ge.inPlace.length === 0) {
+    parts.push(`Swaps 2 ${meta.pluralLabel}: ${ge.cycles[0].join(' ↔ ')}`);
+  } else {
+    const cycStrs = ge.cycles.map((c) =>
+      c.length === 2 ? c.join(' ↔ ') : c.join(' → '),
+    );
+    if (cycStrs.length > 0) {
+      parts.push(`Moves ${meta.pluralLabel}: ${cycStrs.join('; ')}`);
+    }
+    if (ge.inPlace.length > 0) {
+      const verb = meta.kind === 'corner' ? 'twists' : meta.kind === 'edge' ? 'flips' : 'orients';
+      parts.push(`${verb} ${ge.inPlace.join(', ')}`);
+    }
+  }
+
+  // Note any later-stage side effects clearly
+  const sideEffects = [];
+  for (const lk of laterStageKeys) {
+    const lge = candidate.groupEffects[lk];
+    if (lge && lge.affectedCount > 0) {
+      const lm = stageMeta[lk];
+      sideEffects.push(
+        `${lge.affectedCount} ${lge.affectedCount === 1 ? lm.singularLabel : lm.pluralLabel}`,
+      );
+    }
+  }
+
+  return {
+    headline: parts.join(' · '),
+    sideEffectNote:
+      sideEffects.length > 0 ? `Also moves ${sideEffects.join(' & ')} (solved in later stages)` : null,
+  };
+}
+
+/**
+ * Given the synthesized guide data and a stage ordering, curate the essential
+ * 1-4 cleanest algorithms per stage. Instant (< 5ms).
+ */
+export function curateStages(guideData, stageOrder, options = {}) {
+  if (guideData.status !== 'ready') return [];
+  const { skipGroupClosure = false } = options;
+
+  const { stageMeta, candidates } = guideData;
+  const order = stageOrder && stageOrder.length > 0 ? stageOrder : guideData.defaultStageOrder;
+
+  const curated = order.map((stageKey, idx) => {
+    const meta = stageMeta[stageKey];
+    const earlierKeys = order.slice(0, idx);
+    const laterKeys = order.slice(idx + 1);
+
+    // Filter to candidates that preserve ALL earlier stages and touch THIS stage
+    const valid = candidates.filter((c) => {
+      if (!c.groupEffects[stageKey]) return false;
+      for (const ek of earlierKeys) {
+        if (c.groupEffects[ek]) return false;
+      }
+      return true;
+    });
+
+    const isPure = (c) => laterKeys.every((lk) => !c.groupEffects[lk]);
+
+    // Rank candidates valid for this stage (all preserve earlier stages 0..idx-1!).
+    // On earlier stages (when later stages aren't solved yet), prefer short/simple
+    // algs even if they disturb later stages, giving only a modest preference to
+    // completely pure algs so a 5-move block swap beats a 31-move pure block swap.
+    const stageScore = (c) => {
+      const stageCount = c.groupEffects[stageKey].affectedCount;
+      const pureBonus = isPure(c) ? 0 : 8;
+      return stageCount * 100 + c.cost + pureBonus;
+    };
+
+    const validSorted = valid.slice().sort((a, b) => stageScore(a) - stageScore(b));
+    const pureSorted = validSorted.filter(isPure);
+
+    const picked = [];
+    const pickedExprs = new Set();
+
+    const addBest = (list, roleFilter, tag) => {
+      for (const c of list) {
+        if (pickedExprs.has(c.exprText)) continue;
+        const role = classifyStageRole(c.groupEffects[stageKey]);
+        if (roleFilter && role !== roleFilter) continue;
+        pickedExprs.add(c.exprText);
+        const desc = describeStageAlgorithm(c, stageKey, stageMeta, laterKeys);
+        picked.push({
+          ...c,
+          role,
+          tag,
+          isPure: isPure(c),
+          headline: desc.headline,
+          sideEffectNote: desc.sideEffectNote,
+        });
+        return true;
+      }
+      return false;
+    };
+
+    const oriTag =
+      meta.kind === 'corner' ? 'twist' : meta.kind === 'edge' ? 'flip' : 'orient';
+
+    // On the final stage, validSorted === pureSorted.
+    // On earlier stages, validSorted balances shortness with purity.
+    const primaryPool = laterKeys.length === 0 ? pureSorted : validSorted;
+
+    const has3Cycle = addBest(primaryPool, '3-cycle', '3-cycle');
+    const hasOri = addBest(primaryPool, 'orientation', oriTag);
+    const hasSwap =
+      addBest(primaryPool, '2-swap', 'swap') ||
+      addBest(primaryPool, 'double-swap', '2+2 swap');
+
+    if (!has3Cycle && !hasSwap) {
+      addBest(primaryPool, 'multi-cycle', 'cycle') ||
+        addBest(primaryPool, null, 'mover');
+    }
+
+    // --- Reachability & Disjoint-Orbit Coverage ---
+    // 1. Hard reachability: detect disjoint piece orbits within `valid` (pieces that
+    //    cannot mix via any stage-safe setup). If a non-symmetric orbit has zero curated
+    //    algorithms touching it, add the cleanest algorithm covering that orbit.
+    // 2. Soft reachability: if pieces remain unreachable from curated slots via easy
+    //    1-move shape-preserving setups (or Aut(cube)), add up to 2 concise helper algs
+    //    covering those hard-to-reach pieces directly.
+    let disjointOrbitCount = 0;
+    if (picked.length > 0 && primaryPool.length > 1) {
+      const symMap = meta.symClassByName || {};
+      const easyMap = meta.easyClassByName || {};
+
+      const touchedNames = (c) => {
+        const ge = c.groupEffects[stageKey];
+        const names = [];
+        for (const cyc of ge.cycles) for (const n of cyc) names.push(n);
+        for (const n of ge.inPlace) names.push(n);
+        return names;
+      };
+
+      const roleToTag = (role) => {
+        if (role === '3-cycle') return '3-cycle';
+        if (role === 'orientation') return oriTag;
+        if (role === '2-swap') return 'swap';
+        if (role === 'double-swap') return '2+2 swap';
+        if (role === 'multi-cycle') return 'cycle';
+        return 'mover';
+      };
+
+      const pushCandidate = (c, tagOverride = null) => {
+        if (pickedExprs.has(c.exprText)) return false;
+        pickedExprs.add(c.exprText);
+        const role = classifyStageRole(c.groupEffects[stageKey]);
+        const desc = describeStageAlgorithm(c, stageKey, stageMeta, laterKeys);
+        picked.push({
+          ...c,
+          role,
+          tag: tagOverride || roleToTag(role),
+          isPure: isPure(c),
+          headline: desc.headline,
+          sideEffectNote: desc.sideEffectNote,
+        });
+        return true;
+      };
+
+      // Union-Find over pieces moved by stage-valid candidates in `primaryPool`
+      const ufParent = new Map();
+      const ufFind = (x) => {
+        if (!ufParent.has(x)) ufParent.set(x, x);
+        while (ufParent.get(x) !== x) {
+          ufParent.set(x, ufParent.get(ufParent.get(x)));
+          x = ufParent.get(x);
+        }
+        return x;
+      };
+      const ufUnion = (a, b) => {
+        const ra = ufFind(a);
+        const rb = ufFind(b);
+        if (ra !== rb) ufParent.set(ra, rb);
+      };
+
+      for (let i = 0; i < primaryPool.length; i++) {
+        const ge = primaryPool[i].groupEffects[stageKey];
+        for (const cyc of ge.cycles) {
+          ufFind(cyc[0]);
+          for (let j = 1; j < cyc.length; j++) ufUnion(cyc[0], cyc[j]);
+        }
+        for (const ip of ge.inPlace) ufFind(ip);
+      }
+
+      const orbitMap = new Map();
+      for (const name of ufParent.keys()) {
+        const root = ufFind(name);
+        let list = orbitMap.get(root);
+        if (!list) {
+          list = [];
+          orbitMap.set(root, list);
+        }
+        list.push(name);
+      }
+      const orbits = Array.from(orbitMap.values());
+
+      const getCoveredClasses = (classMap) => {
+        const covered = new Set();
+        for (const a of picked) {
+          for (const n of touchedNames(a)) {
+            covered.add(classMap[n] !== undefined ? classMap[n] : n);
+          }
+        }
+        return covered;
+      };
+
+      // Count distinct non-symmetric orbits (modulo Aut(cube))
+      const orbitSymKeys = new Set(
+        orbits.map((orb) =>
+          Array.from(new Set(orb.map((n) => (symMap[n] !== undefined ? symMap[n] : n))))
+            .sort()
+            .join(','),
+        ),
+      );
+      disjointOrbitCount = orbitSymKeys.size;
+
+      // Pass 1: Cover every uncovered non-symmetric disjoint orbit
+      let extraOrbitsAdded = 0;
+      for (const orb of orbits) {
+        if (extraOrbitsAdded >= 3) break;
+        const symCovered = getCoveredClasses(symMap);
+        const isOrbitCovered = orb.some((n) =>
+          symCovered.has(symMap[n] !== undefined ? symMap[n] : n),
+        );
+        if (isOrbitCovered) continue;
+
+        const orbSet = new Set(orb);
+        const bestForOrbit = primaryPool.find(
+          (c) => !pickedExprs.has(c.exprText) && touchedNames(c).some((n) => orbSet.has(n)),
+        );
+        if (bestForOrbit && pushCandidate(bestForOrbit)) {
+          extraOrbitsAdded++;
+        }
+      }
+
+      // Pass 2: Connected-component bridging under actual 1-move shape-preserving setups
+      // + Aut(cube)-conjugated curated cycles. Note: Aut(cube) conjugates a cycle (a b c)
+      // into (s(a) s(b) s(c)) rather than moving a -> s(a), so we conjugate cycles by symMaps
+      // rather than falsely merging Aut-equivalent slices (e.g. 3 Stripes' three 3-edge slices).
+      const moveEasyMap = meta.moveEasyClassByName || {};
+      const symMaps = meta.symMaps && meta.symMaps.length > 0 ? meta.symMaps : [null];
+
+      const buildConnUF = () => {
+        const cp = new Map();
+        const cFind = (x) => {
+          if (!cp.has(x)) cp.set(x, x);
+          while (cp.get(x) !== x) {
+            cp.set(x, cp.get(cp.get(x)));
+            x = cp.get(x);
+          }
+          return x;
+        };
+        const cUnion = (a, b) => {
+          const ra = cFind(a);
+          const rb = cFind(b);
+          if (ra !== rb) cp.set(ra, rb);
+        };
+
+        // Union pieces directly movable into each other by 1-move shape-preserving turns
+        const byMoveEasy = new Map();
+        for (const n of ufParent.keys()) {
+          cFind(n);
+          const ec = moveEasyMap[n] !== undefined ? moveEasyMap[n] : n;
+          const prev = byMoveEasy.get(ec);
+          if (prev !== undefined) cUnion(prev, n);
+          else byMoveEasy.set(ec, n);
+        }
+
+        // Union pieces connected by Aut(cube)-conjugated cycles of already-picked algorithms
+        for (const a of picked) {
+          const ge = a.groupEffects[stageKey];
+          for (const cyc of ge.cycles) {
+            for (let s = 0; s < symMaps.length; s++) {
+              const sm = symMaps[s];
+              const p0 = sm && sm[cyc[0]] !== undefined ? sm[cyc[0]] : cyc[0];
+              for (let k = 1; k < cyc.length; k++) {
+                const pk = sm && sm[cyc[k]] !== undefined ? sm[cyc[k]] : cyc[k];
+                cUnion(p0, pk);
+              }
+            }
+          }
+        }
+        return { cFind };
+      };
+
+      const allValidPieces = Array.from(ufParent.keys());
+      let softAdded = 0;
+      while (softAdded < 3 && picked.length < 6) {
+        const { cFind } = buildConnUF();
+
+        // Check if any true orbit is still split into >= 2 disconnected components under easy setups
+        let hasSplitOrbit = false;
+        for (const orb of orbits) {
+          if (orb.length < 2) continue;
+          const r0 = cFind(orb[0]);
+          for (let k = 1; k < orb.length; k++) {
+            if (cFind(orb[k]) !== r0) {
+              hasSplitOrbit = true;
+              break;
+            }
+          }
+          if (hasSplitOrbit) break;
+        }
+
+        const easyCovered = getCoveredClasses(easyMap);
+        const hardPieces = new Set(
+          allValidPieces.filter(
+            (n) => !easyCovered.has(easyMap[n] !== undefined ? easyMap[n] : n),
+          ),
+        );
+
+        if (!hasSplitOrbit && hardPieces.size === 0) break;
+
+        let bestHelper = null;
+        let bestHelperScore = Infinity;
+        for (let i = 0; i < primaryPool.length; i++) {
+          const c = primaryPool[i];
+          if (pickedExprs.has(c.exprText)) continue;
+          if (!hasSplitOrbit && c.rawMoves.length > 48) continue;
+          if (hasSplitOrbit && c.rawMoves.length > 72) continue;
+
+          // Count how many distinct connUF components within the same true orbit `c`
+          // (and its Aut(cube) conjugates) merges
+          let merges = 0;
+          const ge = c.groupEffects[stageKey];
+          const localMerged = new Map();
+          const mFind = (x) => {
+            const baseR = cFind(x);
+            if (!localMerged.has(baseR)) localMerged.set(baseR, baseR);
+            let cur = baseR;
+            while (localMerged.get(cur) !== cur) cur = localMerged.get(cur);
+            return cur;
+          };
+          for (const cyc of ge.cycles) {
+            for (let s = 0; s < symMaps.length; s++) {
+              const sm = symMaps[s];
+              const p0 = sm && sm[cyc[0]] !== undefined ? sm[cyc[0]] : cyc[0];
+              for (let k = 1; k < cyc.length; k++) {
+                const pk = sm && sm[cyc[k]] !== undefined ? sm[cyc[k]] : cyc[k];
+                if (ufFind(p0) !== ufFind(pk)) continue;
+                const rA = mFind(p0);
+                const rB = mFind(pk);
+                if (rA !== rB) {
+                  localMerged.set(rB, rA);
+                  merges++;
+                }
+              }
+            }
+          }
+
+          // Also count newly covered hard-to-reach easy-classes
+          const newClasses = new Set();
+          for (const n of touchedNames(c)) {
+            if (hardPieces.has(n)) {
+              newClasses.add(easyMap[n] !== undefined ? easyMap[n] : n);
+            }
+          }
+
+          if (merges === 0 && newClasses.size === 0) continue;
+
+          const score = stageScore(c) - merges * 120 - newClasses.size * 55;
+          if (score < bestHelperScore) {
+            bestHelperScore = score;
+            bestHelper = c;
+          }
+        }
+
+        if (!bestHelper || !pushCandidate(bestHelper)) break;
+        softAdded++;
+      }
+    }
+
+    // If a stage has NO stage-preserving algs at all, check if coupled with earlier stages
+    const noteParts = [];
+    if (meta.movableCount === 0) {
+      noteParts.push(
+        `None of these ${meta.pluralLabel} moved in any discovered sequence — they appear locked in place.`,
+      );
+    } else if (picked.length === 0) {
+      // Find cleanest overall candidate touching this stage (even if it touches earlier stages)
+      const coupled = candidates
+        .filter((c) => c.groupEffects[stageKey])
+        .sort((a, b) => a.totalAffectedPieces - b.totalAffectedPieces || a.cost - b.cost);
+      if (coupled.length > 0) {
+        const best = coupled[0];
+        const otherKeys = order.filter((k) => k !== stageKey && best.groupEffects[k]);
+        const desc = describeStageAlgorithm(best, stageKey, stageMeta, otherKeys);
+        picked.push({
+          ...best,
+          role: classifyStageRole(best.groupEffects[stageKey]),
+          tag: 'coupled',
+          isPure: false,
+          headline: desc.headline,
+          sideEffectNote: `Coupled — also moves ${otherKeys
+            .map((k) => `${best.groupEffects[k].affectedCount} ${stageMeta[k].pluralLabel}`)
+            .join(' & ')}`,
+        });
+        noteParts.push(
+          `Coupled with earlier stages — no sequence leaves all earlier stages untouched (try moving this stage earlier if possible).`,
+        );
+      }
+    } else {
+      if (disjointOrbitCount >= 2) {
+        noteParts.push(
+          `${disjointOrbitCount} independent piece orbits in this stage — sequences below cover each orbit.`,
+        );
+      }
+      if (meta.stuckNames.length > 0) {
+        noteParts.push(`Locked in place: ${meta.stuckNames.join(', ')}.`);
+      }
+    }
+    const note = noteParts.length > 0 ? noteParts.join(' ') : null;
+
+    return {
+      stageKey,
+      index: idx,
+      title: meta.groupLabel,
+      totalCount: meta.totalCount,
+      movableCount: meta.movableCount,
+      stuckNames: meta.stuckNames,
+      algorithms: picked,
+      note,
+    };
+  });
+
+  // --- Stage-by-Stage (Upper-Triangular) GF(2) Parity-Span Completeness Pass ---
+  // Walk backward from the final stage `k = order.length - 1` down to `0` so that at
+  // every stage `k`, the curated algorithms in stages `k..end` span the EXACT same
+  // GF(2) parity subspace as all candidates preserving earlier stages `0..k-1`.
+  // That guarantees a solver never hits a parity dead-end after finishing earlier stages
+  // (e.g., Bar & Edge, 2 Edges, Bridge, Loop, Big Block, Equator).
+  const parityVecOf = (c) => {
+    let bits = 0;
+    for (let i = 0; i < order.length; i++) {
+      const gk = order[i];
+      const ge = c.groupEffects[gk];
+      if (!ge) continue;
+      let odd = 0;
+      for (let ci = 0; ci < ge.cycles.length; ci++) {
+        odd ^= (ge.cycles[ci].length - 1) & 1;
+      }
+      if (gk === 'block:3×1×1:0C2E1M') {
+        odd ^= ge.inPlace.length & 1;
+      }
+      if (odd) bits |= 1 << i;
+    }
+    if (c.extraParityBits) {
+      bits |= c.extraParityBits << order.length;
+    }
+    return bits;
+  };
+
+  const reduceGF2 = (vec, basis) => {
+    let v = vec;
+    for (let i = 0; i < basis.length; i++) {
+      const b = basis[i];
+      if ((v ^ b) < v) v ^= b;
+    }
+    return v;
+  };
+
+  const insertGF2 = (vec, basis) => {
+    const r = reduceGF2(vec, basis);
+    if (r === 0) return false;
+    basis.push(r);
+    basis.sort((a, b) => b - a);
+    return true;
+  };
+
+  const trueSuffixBasis = [];
+  const curatedSuffixBasis = [];
+
+  for (let k = order.length - 1; k >= 0; k--) {
+    const stageKey = order[k];
+    const earlierKeys = order.slice(0, k);
+    const laterKeys = order.slice(k + 1);
+    const stage = curated[k];
+
+    // Add already-curated algorithms at stage `k` to the suffix parity span
+    for (let aIdx = 0; aIdx < stage.algorithms.length; aIdx++) {
+      insertGF2(parityVecOf(stage.algorithms[aIdx]), curatedSuffixBasis);
+    }
+
+    // Collect candidates touching stage `k` while preserving all earlier stages `0..k-1`
+    const stageValid = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      if (!c.groupEffects[stageKey]) continue;
+      let touchesEarlier = false;
+      for (let e = 0; e < earlierKeys.length; e++) {
+        if (c.groupEffects[earlierKeys[e]]) {
+          touchesEarlier = true;
+          break;
+        }
+      }
+      if (touchesEarlier) continue;
+      stageValid.push(c);
+      insertGF2(parityVecOf(c), trueSuffixBasis);
+    }
+
+    while (curatedSuffixBasis.length < trueSuffixBasis.length) {
+      let bestParityCand = null;
+      let bestParityScore = Infinity;
+
+      for (let i = 0; i < stageValid.length; i++) {
+        const c = stageValid[i];
+        const pv = parityVecOf(c);
+        if (reduceGF2(pv, curatedSuffixBasis) === 0) continue;
+
+        const role = classifyStageRole(c.groupEffects[stageKey]);
+        const roleBonus = role === '2-swap' ? -60 : 0;
+        const score = c.groupEffects[stageKey].affectedCount * 40 + c.cost + roleBonus;
+        if (score < bestParityScore) {
+          bestParityScore = score;
+          bestParityCand = c;
+        }
+      }
+
+      if (!bestParityCand) break;
+
+      const isPureCand = laterKeys.every((lk) => !bestParityCand.groupEffects[lk]);
+      const role = classifyStageRole(bestParityCand.groupEffects[stageKey]);
+      const desc = describeStageAlgorithm(bestParityCand, stageKey, stageMeta, laterKeys);
+
+      if (!stage.algorithms.some((a) => a.exprText === bestParityCand.exprText)) {
+        stage.algorithms.push({
+          ...bestParityCand,
+          role,
+          tag: role === '2-swap' ? 'swap' : 'parity',
+          isPure: isPureCand,
+          headline: desc.headline,
+          sideEffectNote: desc.sideEffectNote,
+        });
+      }
+      insertGF2(parityVecOf(bestParityCand), curatedSuffixBasis);
+    }
+  }
+
+  // --- GF(3) Corner-Orientation Span Pass ---
+  // On 4-corner faces (e.g. U-layer or conjugated 4-cycles), a diagonal 2-corner twist
+  // preserves t_a + t_c ≡ 0 (mod 3) under U/U2 setups, generating only 9 of 27 orientations
+  // (index 3). Check the exact GF(3) twist rank closed under Aut + 1-move setups + picked
+  // cycles; prefer a 1-for-1 upgrade to an adjacent/3-corner twist (0 extra algs!), or add
+  // a complementary twist / twisting mover when needed.
+  const cornerStageIdx = order.indexOf('corners');
+  if (cornerStageIdx >= 0) {
+    const stage = curated[cornerStageIdx];
+    const meta = stageMeta.corners;
+    const isCoupledCorner = stage.algorithms.some((a) => a.tag === 'coupled');
+    const cNames = meta && meta.pieceNames ? meta.pieceNames : [];
+    const nC = cNames.length;
+
+    if (!isCoupledCorner && nC >= 3) {
+      const nameToIdx = new Map(cNames.map((nm, i) => [nm, i]));
+      const permArrays = [];
+      const seenPermKeys = new Set();
+      const pushPerm = (arr) => {
+        const key = arr.join(',');
+        if (!seenPermKeys.has(key)) {
+          seenPermKeys.add(key);
+          permArrays.push(arr);
+        }
+      };
+      const mapToPerm = (m) => {
+        const arr = new Uint8Array(nC);
+        for (let i = 0; i < nC; i++) {
+          const img = m[cNames[i]];
+          arr[i] = img !== undefined && nameToIdx.has(img) ? nameToIdx.get(img) : i;
+        }
+        return arr;
+      };
+      for (const sm of meta.symMaps || []) pushPerm(mapToPerm(sm));
+      for (const mm of meta.moveEasyMaps || []) pushPerm(mapToPerm(mm));
+      for (const a of stage.algorithms) {
+        const ge = a.groupEffects.corners;
+        if (!ge || ge.cycles.length === 0) continue;
+        const arr = new Uint8Array(nC);
+        for (let i = 0; i < nC; i++) arr[i] = i;
+        for (const cyc of ge.cycles) {
+          for (let j = 0; j < cyc.length; j++) {
+            const src = nameToIdx.get(cyc[j]);
+            const dst = nameToIdx.get(cyc[(j + 1) % cyc.length]);
+            if (src !== undefined && dst !== undefined) arr[src] = dst;
+          }
+        }
+        pushPerm(arr);
+      }
+
+      const earlierKeys = order.slice(0, cornerStageIdx);
+      const laterKeys = order.slice(cornerStageIdx + 1);
+      const isPureCand = (c) => laterKeys.every((lk) => !c.groupEffects[lk]);
+      const cornerScore = (c) =>
+        c.groupEffects.corners.affectedCount * 100 + c.cost + (isPureCand(c) ? 0 : 8);
+
+      const validCorners = candidates
+        .filter((c) => {
+          if (!c.groupEffects.corners) return false;
+          for (let e = 0; e < earlierKeys.length; e++) {
+            if (c.groupEffects[earlierKeys[e]]) return false;
+          }
+          return laterKeys.length === 0 ? isPureCand(c) : true;
+        })
+        .sort((a, b) => cornerScore(a) - cornerScore(b));
+
+      const pureTwists = validCorners.filter(
+        (c) => c.groupEffects.corners.cycles.length === 0 && c.cornerTwistPacked,
+      );
+
+      if (pureTwists.length > 0) {
+        const trueOriRank = computeGF3ClosureRank(
+          pureTwists.map((c) => c.cornerTwistPacked),
+          nC,
+          permArrays,
+        );
+        const curPureIndices = [];
+        for (let i = 0; i < stage.algorithms.length; i++) {
+          const a = stage.algorithms[i];
+          if (a.groupEffects.corners.cycles.length === 0 && a.cornerTwistPacked) {
+            curPureIndices.push(i);
+          }
+        }
+        let curPacked = curPureIndices.map((i) => stage.algorithms[i].cornerTwistPacked);
+        let curRank = computeGF3ClosureRank(curPacked, nC, permArrays);
+
+        // Step 1: Try a clean 1-for-1 upgrade (e.g. swap diagonal 2-twist -> adjacent 2-twist)
+        if (curRank < trueOriRank && curPureIndices.length === 1) {
+          const oldIdx = curPureIndices[0];
+          const oldAlg = stage.algorithms[oldIdx];
+          let bestUpgrade = null;
+          let bestUpgradeRank = curRank;
+          for (let i = 0; i < pureTwists.length; i++) {
+            const c = pureTwists[i];
+            if (stage.algorithms.some((a) => a.exprText === c.exprText)) continue;
+            if (c.rawMoves.length > Math.max(64, oldAlg.rawMoves.length + 28)) continue;
+            const rk = computeGF3ClosureRank([c.cornerTwistPacked], nC, permArrays);
+            if (rk > bestUpgradeRank) {
+              bestUpgradeRank = rk;
+              bestUpgrade = c;
+              if (rk === trueOriRank) break;
+            }
+          }
+          if (bestUpgrade) {
+            const desc = describeStageAlgorithm(bestUpgrade, 'corners', stageMeta, laterKeys);
+            stage.algorithms[oldIdx] = {
+              ...bestUpgrade,
+              role: 'orientation',
+              tag: 'twist',
+              isPure: isPureCand(bestUpgrade),
+              headline: desc.headline,
+              sideEffectNote: desc.sideEffectNote,
+            };
+            curPacked = [bestUpgrade.cornerTwistPacked];
+            curRank = bestUpgradeRank;
+          }
+        }
+
+        // Step 2: If still below full GF(3) rank, append complementary twist(s)
+        let extraTwists = 0;
+        while (curRank < trueOriRank && extraTwists < 2) {
+          let bestAdd = null;
+          let bestAddRank = curRank;
+          for (let i = 0; i < pureTwists.length; i++) {
+            const c = pureTwists[i];
+            if (stage.algorithms.some((a) => a.exprText === c.exprText)) continue;
+            const rk = computeGF3ClosureRank([...curPacked, c.cornerTwistPacked], nC, permArrays);
+            if (rk > bestAddRank) {
+              bestAddRank = rk;
+              bestAdd = c;
+              if (rk === trueOriRank) break;
+            }
+          }
+          if (!bestAdd) break;
+          const desc = describeStageAlgorithm(bestAdd, 'corners', stageMeta, laterKeys);
+          stage.algorithms.push({
+            ...bestAdd,
+            role: 'orientation',
+            tag: 'twist',
+            isPure: isPureCand(bestAdd),
+            headline: desc.headline,
+            sideEffectNote: desc.sideEffectNote,
+          });
+          curPacked.push(bestAdd.cornerTwistPacked);
+          curRank = bestAddRank;
+          extraTwists++;
+        }
+      } else {
+        // No pure corner twist exists: ensure curated corner movers span the full GF(3)
+        // corner-twist subspace of `validCorners` (e.g. 0x18C000C7F and 0x108180840D8423).
+        const twistingMovers = validCorners.filter((c) => c.cornerTwistPacked);
+        if (twistingMovers.length > 0) {
+          const trueMoverRank = computeGF3ClosureRank(
+            twistingMovers.map((c) => c.cornerTwistPacked),
+            nC,
+            permArrays,
+          );
+          const curPacked = stage.algorithms
+            .filter((a) => a.cornerTwistPacked)
+            .map((a) => a.cornerTwistPacked);
+          let curRank = computeGF3ClosureRank(curPacked, nC, permArrays);
+          let extra = 0;
+          while (curRank < trueMoverRank && extra < 2) {
+            let bestAdd = null;
+            let bestAddRank = curRank;
+            for (let i = 0; i < twistingMovers.length; i++) {
+              const c = twistingMovers[i];
+              if (stage.algorithms.some((a) => a.exprText === c.exprText)) continue;
+              const rk = computeGF3ClosureRank([...curPacked, c.cornerTwistPacked], nC, permArrays);
+              if (rk > bestAddRank) {
+                bestAddRank = rk;
+                bestAdd = c;
+                if (rk === trueMoverRank) break;
+              }
+            }
+            if (!bestAdd) break;
+            const role = classifyStageRole(bestAdd.groupEffects.corners);
+            const desc = describeStageAlgorithm(bestAdd, 'corners', stageMeta, laterKeys);
+            stage.algorithms.push({
+              ...bestAdd,
+              role,
+              tag: 'twist',
+              isPure: isPureCand(bestAdd),
+              headline: desc.headline,
+              sideEffectNote: desc.sideEffectNote,
+            });
+            curPacked.push(bestAdd.cornerTwistPacked);
+            curRank = bestAddRank;
+            extra++;
+          }
+        }
+      }
+    }
+  }
+
+  // --- Exact 48-Facelet Suffix BSGS Completeness Pass ---
+  // Walks backward from the final stage `k = order.length - 1` down to `0` using a single
+  // incremental 48-facelet Schreier-Sims BSGS (~1-2ms). Guarantees that at every stage `k`,
+  // Stages `k..end` (+ Aut(cube) + 1-2 move easy setups) generate the EXACT same 48-facelet
+  // puzzle subgroup as all stage-preserving candidates in `guideData.candidates`.
+  if (!skipGroupClosure && candidates.length > 1) {
+    const autSyms =
+      guideData.autSymIds && guideData.autSymIds.length > 0
+        ? guideData.autSymIds.map((id) => SYM_PERM48[id])
+        : [SYM_PERM48[0]];
+
+    const rawEasyMoves = guideData.easySetupMoves || [];
+    const easyMove1 = rawEasyMoves.map((mv) => {
+      const p = MOVE_PERM48[mv];
+      return { face: mv[0], p, inv: inv48(p) };
+    });
+    const easySetups = [];
+    for (let i = 0; i < easyMove1.length; i++) easySetups.push(easyMove1[i]);
+    for (let i = 0; i < easyMove1.length && easySetups.length < 48; i++) {
+      for (let j = 0; j < easyMove1.length && easySetups.length < 48; j++) {
+        if (easyMove1[i].face === easyMove1[j].face) continue;
+        const p = mul48(easyMove1[i].p, easyMove1[j].p);
+        easySetups.push({ p, inv: inv48(p) });
+      }
+    }
+
+    const permCache = new Map();
+    const getPerm48 = (c) => {
+      let p = permCache.get(c.exprText);
+      if (!p) {
+        p = movesToPerm48(c.rawMoves);
+        permCache.set(c.exprText, p);
+      }
+      return p;
+    };
+
+    const expandPerms48 = (perm) => {
+      const out = [];
+      for (let si = 0; si < autSyms.length; si++) {
+        out.push(conj48(autSyms[si].p, autSyms[si].inv, perm));
+      }
+      for (let wi = 0; wi < easySetups.length; wi++) {
+        out.push(conj48(easySetups[wi].p, easySetups[wi].inv, perm));
+      }
+      // Cross-conjugates of Aut and 1-move setups (capped to stay fast on high-symmetry cubes)
+      if (autSyms.length > 1 && easyMove1.length > 0) {
+        let added = 0;
+        for (let si = 1; si < autSyms.length && added < 96; si++) {
+          const sp = conj48(autSyms[si].p, autSyms[si].inv, perm);
+          for (let wi = 0; wi < easyMove1.length && added < 96; wi++) {
+            out.push(conj48(easyMove1[wi].p, easyMove1[wi].inv, sp));
+            added++;
+          }
+        }
+      }
+      return out;
+    };
+
+    const bsgsSuffix = createStageBSGS(48);
+
+    for (let k = order.length - 1; k >= 0; k--) {
+      const stageKey = order[k];
+      const stage = curated[k];
+      const meta = stageMeta[stageKey];
+      const earlierKeys = order.slice(0, k);
+      const laterKeys = order.slice(k + 1);
+      const isPureCand = (c) => laterKeys.every((lk) => !c.groupEffects[lk]);
+      const stageScore = (c) =>
+        c.groupEffects[stageKey].affectedCount * 100 + c.cost + (isPureCand(c) ? 0 : 8);
+
+      // Batch-register all already-curated algorithms at stage `k` into the suffix BSGS
+      const stageBatch = [];
+      for (let i = 0; i < stage.algorithms.length; i++) {
+        const expanded = expandPerms48(getPerm48(stage.algorithms[i]));
+        for (let j = 0; j < expanded.length; j++) stageBatch.push(expanded[j]);
+      }
+      if (stageBatch.length > 0) bsgsSuffix.addGenerators(stageBatch);
+
+      if (stage.algorithms.some((a) => a.tag === 'coupled')) continue;
+
+      const stageValid = candidates
+        .filter((c) => {
+          if (!c.groupEffects[stageKey]) return false;
+          for (let e = 0; e < earlierKeys.length; e++) {
+            if (c.groupEffects[earlierKeys[e]]) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => stageScore(a) - stageScore(b));
+
+      const oriTag =
+        meta.kind === 'corner' ? 'twist' : meta.kind === 'edge' ? 'flip' : 'orient';
+      const roleToTag = (role) => {
+        if (role === '3-cycle') return '3-cycle';
+        if (role === 'orientation') return oriTag;
+        if (role === '2-swap') return 'swap';
+        if (role === 'double-swap') return '2+2 swap';
+        if (role === 'multi-cycle') return 'cycle';
+        return 'mover';
+      };
+
+      let extraAdded = 0;
+      while (extraAdded < 4) {
+        let missing = null;
+        for (let i = 0; i < stageValid.length; i++) {
+          const c = stageValid[i];
+          if (stage.algorithms.some((a) => a.exprText === c.exprText)) continue;
+          const cp = getPerm48(c);
+          if (!bsgsSuffix.contains(cp)) {
+            missing = { c, cp };
+            break;
+          }
+        }
+        if (!missing) break;
+
+        const { c, cp } = missing;
+        const role = classifyStageRole(c.groupEffects[stageKey]);
+        const desc = describeStageAlgorithm(c, stageKey, stageMeta, laterKeys);
+        stage.algorithms.push({
+          ...c,
+          role,
+          tag: roleToTag(role),
+          isPure: isPureCand(c),
+          headline: desc.headline,
+          sideEffectNote: desc.sideEffectNote,
+        });
+        bsgsSuffix.addGenerators(expandPerms48(cp));
+        extraAdded++;
+      }
+    }
+  }
+
+  return curated;
+}

@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Solve undocumented bandaged 3×3×3 Rubik's cubes: shortest legal paths to restore cubeshape and auto-synthesized stage-by-stage solving guides with interactive 3D previews.">
+  <meta name="theme-color" content="#ffffff">
+  <title>Bandaged Cube Studio</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="apple-touch-icon" sizes="192x192" href="icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="src/app.js"></script>
+</head>
+
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <h1 class="site-title">Bandaged Cube Studio</h1>
+    </header>
+
+    <!-- Shared Solved Puzzle Input -->
+    <section class="solved-section" aria-label="Solved bandaged cube definition">
+      <div class="solved-bar">
+        <div class="solved-bar-left">
+          <h2 class="section-heading">Your Solved Puzzle</h2>
+          <code id="solved-hex-badge" class="hex-badge">0x0</code>
+          <span id="solved-brief" class="mono-meta"></span>
+        </div>
+        <button id="solved-toggle-btn" class="btn-link" type="button" aria-expanded="true">
+          hide editor
+        </button>
+      </div>
+
+      <div id="solved-editor" class="solved-editor-grid">
+        <div class="editor-left">
+          <div id="solved-net" class="net-host"></div>
+          <div id="solved-turns" class="turn-bar" aria-label="Turn faces on solved puzzle"></div>
+          <div class="hex-bar">
+            <label class="sr-only" for="solved-hex">Solved puzzle hex code</label>
+            <input id="solved-hex" class="hex-input" type="text" value="0x0" spellcheck="false" autocomplete="off">
+            <button id="solved-copy" class="btn-flat" type="button">Copy</button>
+            <button id="solved-clear" class="btn-flat" type="button">Clear</button>
+          </div>
+        </div>
+
+        <div class="editor-right">
+          <div id="solved-3d-host" class="solved-3d-host"></div>
+          <p class="setup-hint">
+            Click seams on the net to bandage adjacent pieces, click centers to lock them to the core, or paste a hex code.
+            Both tools below automatically use this solved shape.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Two Numbered Tabs -->
+    <nav class="tab-bar" role="tablist" aria-label="Solving steps">
+      <button
+        id="tab-restore"
+        class="tab-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-restore"
+      >
+        1. Restore Shape
+      </button>
+      <button
+        id="tab-guide"
+        class="tab-btn is-active"
+        type="button"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panel-guide"
+      >
+        2. Solving Guide
+      </button>
+    </nav>
+
+    <main>
+      <!-- Tab 1: Restore Shape (Cubeshape Solver) -->
+      <section
+        id="panel-restore"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-restore"
+        hidden
+      >
+        <div class="restore-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h3 class="panel-title">Current Scrambled Shape</h3>
+              <button id="cs-from-solved" class="btn-link" type="button">
+                start from solved
+              </button>
+            </div>
+            <div id="cs-net" class="net-host"></div>
+            <div id="cs-turns" class="turn-bar" aria-label="Turn faces on scrambled shape"></div>
+            <div class="hex-bar">
+              <label class="sr-only" for="cs-hex">Scrambled shape hex code</label>
+              <input id="cs-hex" class="hex-input" type="text" value="0x0" spellcheck="false" autocomplete="off">
+              <button id="cs-copy" class="btn-flat" type="button">Copy</button>
+              <button id="cs-clear" class="btn-flat" type="button">Clear</button>
+            </div>
+          </div>
+
+          <div class="panel restore-result-panel">
+            <div class="panel-header">
+              <h3 class="panel-title">Path to Solved Shape</h3>
+              <div class="status-group">
+                <span id="cs-status" class="mono-meta" aria-live="polite"></span>
+                <button id="cs-cancel-btn" class="btn-flat" type="button" hidden>Cancel</button>
+              </div>
+            </div>
+
+            <div class="cube3d-box">
+              <canvas id="cs-canvas" class="cube3d-canvas" aria-label="3D step-through cubeshape preview"></canvas>
+              <div class="canvas-footer">
+                <span class="mono-meta">drag to orbit</span>
+                <button id="cs-reset-cam" class="btn-link" type="button">reset view</button>
+              </div>
+            </div>
+
+            <div id="cs-result" class="result-alg"></div>
+            <div id="cs-move-tokens" class="move-tokens" hidden></div>
+
+            <div id="cs-player-controls" class="player-controls" hidden>
+              <button id="cs-btn-start" class="btn-flat" type="button" title="Jump to start">⏮</button>
+              <button id="cs-btn-prev" class="btn-flat" type="button" title="Step back">◀</button>
+              <button id="cs-btn-play" class="btn-ink" type="button">▶ Play</button>
+              <button id="cs-btn-next" class="btn-flat" type="button" title="Step forward">▶</button>
+              <button id="cs-btn-end" class="btn-flat" type="button" title="Jump to end">⏭</button>
+              <select id="cs-speed" class="flat-select" aria-label="Playback speed">
+                <option value="0.5">0.5×</option>
+                <option value="1" selected>1×</option>
+                <option value="2">2×</option>
+              </select>
+              <span id="cs-step-label" class="mono-meta">0 / 0</span>
+              <a id="cs-twizzle-link" class="twizzle-link" target="_blank" rel="noopener noreferrer" hidden>
+                twizzle ↗
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: Solving Guide -->
+      <section
+        id="panel-guide"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-guide"
+      >
+        <div class="guide-toolbar">
+          <div class="guide-status-wrap">
+            <span id="guide-status" class="mono-meta" aria-live="polite">
+              Enter a bandaged puzzle above to generate its solving guide.
+            </span>
+            <span id="guide-fixed-note" class="mono-meta" hidden></span>
+          </div>
+          <div class="guide-actions">
+            <button id="guide-cancel-btn" class="btn-flat" type="button" hidden>
+              Cancel
+            </button>
+          </div>
+        </div>
+
+        <div id="guide-stages" class="stages-container"></div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <img class="footer-key-img" src="key.svg" alt="Face colorscheme: B blue, L orange, U grey, R red, D yellow, F green">
+      <div class="footer-text">
+        <p>
+          Face buttons below a net apply CW turns (<code>Shift+click</code> or right-click for CCW).
+          Notation: <code>[A, B]</code> = <code>A B A' B'</code>, <code>[A : B]</code> = <code>A B A'</code>, <code>(A) × k</code> = repeat <code>k</code> times, <code>A · B</code> = <code>A</code> then <code>B</code>, <code>M/E/S</code> = middle slices.
+        </p>
+        <p>
+          By <a href="https://joshmermelstein.com/" target="_blank" rel="noopener noreferrer">Josh Mermelstein</a>.
+        </p>
+      </div>
+    </footer>
+  </div>
+</body>
+
+</html>
