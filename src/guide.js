@@ -3218,5 +3218,127 @@ export function curateStages(guideData, stageOrder, options = {}) {
     }
   }
 
+  // --- Optional Extra Algorithms per Stage (for on-demand "Show more" in UI) ---
+  // Ordered diversity-first (unseen effect shape -> unseen piece slots -> shortest/purest)
+  // so clicking "Show more" immediately surfaces new tools (e.g. pure swaps, 3-twists,
+  // 4-flips, alternate slot 3-cycles) rather than near-duplicates of what's already shown.
+  if (!skipGroupClosure) {
+    const MAX_EXTRAS = 24;
+    for (let k = 0; k < order.length; k++) {
+      const stageKey = order[k];
+      const stage = curated[k];
+      const meta = stageMeta[stageKey];
+      const earlierKeys = order.slice(0, k);
+      const laterKeys = order.slice(k + 1);
+      const isCoupledStage = stage.algorithms.some((a) => a.tag === 'coupled');
+      const isPureCand = (c) => laterKeys.every((lk) => !c.groupEffects[lk]);
+      const shownExprs = new Set(stage.algorithms.map((a) => a.exprText));
+
+      const oriTag =
+        meta.kind === 'corner' ? 'twist' : meta.kind === 'edge' ? 'flip' : 'orient';
+      const roleToTag = (role) => {
+        if (role === '3-cycle') return '3-cycle';
+        if (role === 'orientation') return oriTag;
+        if (role === '2-swap') return 'swap';
+        if (role === 'double-swap') return '2+2 swap';
+        if (role === 'multi-cycle') return 'cycle';
+        return 'mover';
+      };
+
+      const shapeKeyOf = (c) => {
+        const ge = c.groupEffects[stageKey];
+        const cyc = ge.cycles.map((ch) => ch.length).join('+');
+        return `${cyc}|${ge.inPlace.length}|${isPureCand(c) ? 1 : 0}`;
+      };
+      const slotKeyOf = (c) => {
+        const ge = c.groupEffects[stageKey];
+        const names = [];
+        for (const ch of ge.cycles) for (const nm of ch) names.push(nm);
+        for (const nm of ge.inPlace) names.push(nm);
+        names.sort();
+        return `${classifyStageRole(ge)}:${names.join(',')}`;
+      };
+
+      const extraScore = (c) => {
+        const ge = c.groupEffects[stageKey];
+        return (
+          c.rawMoves.length * 2 +
+          c.cost +
+          ge.affectedCount * 14 +
+          (isPureCand(c) ? 0 : 18)
+        );
+      };
+
+      const pool = candidates
+        .filter((c) => {
+          if (shownExprs.has(c.exprText)) return false;
+          if (!c.groupEffects[stageKey]) return false;
+          if (!isCoupledStage) {
+            for (let e = 0; e < earlierKeys.length; e++) {
+              if (c.groupEffects[earlierKeys[e]]) return false;
+            }
+          }
+          return true;
+        })
+        .sort((a, b) => extraScore(a) - extraScore(b));
+
+      const seenShapes = new Set(stage.algorithms.map(shapeKeyOf));
+      const seenSlots = new Set(stage.algorithms.map(slotKeyOf));
+      const pickedExtras = [];
+      const pickedSet = new Set();
+
+      const take = (c) => {
+        if (pickedSet.has(c.exprText)) return false;
+        pickedSet.add(c.exprText);
+        seenShapes.add(shapeKeyOf(c));
+        seenSlots.add(slotKeyOf(c));
+        const role = classifyStageRole(c.groupEffects[stageKey]);
+        if (isCoupledStage) {
+          const otherKeys = order.filter((ok) => ok !== stageKey && c.groupEffects[ok]);
+          const desc = describeStageAlgorithm(c, stageKey, stageMeta, otherKeys);
+          pickedExtras.push({
+            ...c,
+            role,
+            tag: 'coupled',
+            isPure: false,
+            headline: desc.headline,
+            sideEffectNote:
+              otherKeys.length > 0
+                ? `Coupled — also moves ${otherKeys
+                    .map((ok) => `${c.groupEffects[ok].affectedCount} ${stageMeta[ok].pluralLabel}`)
+                    .join(' & ')}`
+                : null,
+          });
+        } else {
+          const desc = describeStageAlgorithm(c, stageKey, stageMeta, laterKeys);
+          pickedExtras.push({
+            ...c,
+            role,
+            tag: roleToTag(role),
+            isPure: isPureCand(c),
+            headline: desc.headline,
+            sideEffectNote: desc.sideEffectNote,
+          });
+        }
+        return true;
+      };
+
+      // Round 1: unseen effect shapes (e.g. pure 2+2 swap, 3-twist, 4-flip, 5-cycle)
+      for (let i = 0; i < pool.length && pickedExtras.length < MAX_EXTRAS; i++) {
+        if (!seenShapes.has(shapeKeyOf(pool[i]))) take(pool[i]);
+      }
+      // Round 2: unseen piece-slot sets (alternate slots closer to target pieces)
+      for (let i = 0; i < pool.length && pickedExtras.length < MAX_EXTRAS; i++) {
+        if (!seenSlots.has(slotKeyOf(pool[i]))) take(pool[i]);
+      }
+      // Round 3: fill remaining slots with cleanest/shortest alternatives
+      for (let i = 0; i < pool.length && pickedExtras.length < MAX_EXTRAS; i++) {
+        take(pool[i]);
+      }
+
+      stage.extraAlgorithms = pickedExtras;
+    }
+  }
+
   return curated;
 }

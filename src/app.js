@@ -589,9 +589,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const ul = document.createElement('ul');
         ul.className = 'guide-alg-list';
 
-        for (const alg of stage.algorithms) {
+        const buildAlgItem = (alg, isExtra = false) => {
           const li = document.createElement('li');
-          li.className = 'guide-alg-item';
+          li.className = isExtra ? 'guide-alg-item is-extra-alg' : 'guide-alg-item';
 
           // Left: muted-gray 3D draggable cube highlighting ONLY moved pieces in this stage
           const col3d = document.createElement('div');
@@ -706,10 +706,64 @@ document.addEventListener('DOMContentLoaded', () => {
           if (rawBox) colInfo.appendChild(rawBox);
 
           li.append(col3d, colInfo);
-          ul.appendChild(li);
+          return li;
+        };
+
+        for (const alg of stage.algorithms) {
+          ul.appendChild(buildAlgItem(alg, false));
         }
 
         sec.appendChild(ul);
+
+        const extras = stage.extraAlgorithms || [];
+        if (extras.length > 0) {
+          const BATCH = 4;
+          let shownExtra = 0;
+
+          const moreRow = document.createElement('div');
+          moreRow.className = 'stage-more-row';
+
+          const moreBtn = document.createElement('button');
+          moreBtn.type = 'button';
+          moreBtn.className = 'btn-flat';
+
+          const hideBtn = document.createElement('button');
+          hideBtn.type = 'button';
+          hideBtn.className = 'btn-link';
+          hideBtn.textContent = 'hide extra';
+          hideBtn.hidden = true;
+
+          const syncMoreControls = () => {
+            const rem = extras.length - shownExtra;
+            if (rem > 0) {
+              const step = Math.min(BATCH, rem);
+              moreBtn.textContent = `+ show ${step} more (${rem} available)`;
+              moreBtn.hidden = false;
+            } else {
+              moreBtn.hidden = true;
+            }
+            hideBtn.hidden = shownExtra === 0;
+          };
+
+          moreBtn.addEventListener('click', () => {
+            const nextEnd = Math.min(extras.length, shownExtra + BATCH);
+            for (let i = shownExtra; i < nextEnd; i++) {
+              ul.appendChild(buildAlgItem(extras[i], true));
+            }
+            shownExtra = nextEnd;
+            syncMoreControls();
+          });
+
+          hideBtn.addEventListener('click', () => {
+            ul.querySelectorAll('.is-extra-alg').forEach((el) => el.remove());
+            shownExtra = 0;
+            syncMoreControls();
+          });
+
+          syncMoreControls();
+          moreRow.append(moreBtn, hideBtn);
+          sec.appendChild(moreRow);
+        }
       }
 
       guideStagesEl.appendChild(sec);

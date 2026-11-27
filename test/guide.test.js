@@ -419,3 +419,26 @@ test('disjoint piece orbits, bridging, and GF(2) parity are covered on Cross Riv
   const s0 = curateStages(g0, g0.defaultStageOrder);
   assert.ok(s0.every((s) => s.algorithms.length <= 3), 'Rubik’s stages should stay concise (<= 3 algs)');
 });
+
+test('curateStages provides diverse, verified extraAlgorithms for per-stage Show More', () => {
+  for (const hex of [0x8900cc5a0n, 0x0n]) {
+    const g = buildGuideData(hex);
+    const stages = curateStages(g, g.defaultStageOrder);
+    let totalExtras = 0;
+    for (let k = 0; k < stages.length; k++) {
+      const s = stages[k];
+      const earlier = g.defaultStageOrder.slice(0, k);
+      const shown = new Set(s.algorithms.map((a) => a.exprText));
+      assert.ok(Array.isArray(s.extraAlgorithms), 'extraAlgorithms should be an array');
+      totalExtras += s.extraAlgorithms.length;
+      for (const a of s.extraAlgorithms) {
+        assert.ok(!shown.has(a.exprText), `extra alg ${a.exprText} duplicates a primary alg`);
+        assert.equal(applySequence(hex, a.rawMoves), hex, `extra alg ${a.exprText} must preserve shape`);
+        for (const ek of earlier) {
+          assert.equal(a.groupEffects[ek], undefined, `extra alg ${a.exprText} must preserve earlier stage ${ek}`);
+        }
+      }
+    }
+    assert.ok(totalExtras > 0, `0x${hex.toString(16)} should have extraAlgorithms available`);
+  }
+});
