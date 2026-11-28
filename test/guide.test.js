@@ -450,30 +450,39 @@ test('0x30500000140000 ranks shorter 36m corner twist first, avoids duplicate mo
   const g = buildGuideData(cube);
   const stages = curateStages(g, g.defaultStageOrder);
   const corners = stages.find((s) => s.stageKey === 'corners');
-  assert.equal(corners.algorithms.length, 1, '2-corner twist-only stage should not append duplicate mover');
+  const cornerTwist = corners.algorithms.find((a) => a.tag === 'twist');
+  assert.ok(cornerTwist, 'expected corner twist on 0x30500000140000');
+  assert.equal(corners.algorithms[0].tag, 'twist', '36m corner twist should rank first');
   assert.ok(
-    corners.algorithms[0].rawMoves.length <= 36,
-    `expected <= 36m corner twist on top, got ${corners.algorithms[0].rawMoves.length}m`,
+    cornerTwist.rawMoves.length <= 36,
+    `expected <= 36m corner twist on top, got ${cornerTwist.rawMoves.length}m`,
   );
-  assert.equal(corners.algorithms[0].isSelfInverse, false, '2-corner twist is not self-inverse');
-  assert.ok(corners.algorithms[0].invExprText, 'non-self-inverse alg should have invExprText');
-  assert.match(corners.algorithms[0].headline, /↻/, '2-corner twist headline should show CW arrow ↻');
-  assert.match(corners.algorithms[0].headline, /↺/, '2-corner twist headline should show CCW arrow ↺');
+  assert.equal(cornerTwist.isSelfInverse, false, '2-corner twist is not self-inverse');
+  assert.ok(cornerTwist.invExprText, 'non-self-inverse alg should have invExprText');
+  assert.match(cornerTwist.headline, /↻/, '2-corner twist headline should show CW arrow ↻');
+  assert.match(cornerTwist.headline, /↺/, '2-corner twist headline should show CCW arrow ↺');
   assert.notEqual(
-    corners.algorithms[0].invHeadline,
-    corners.algorithms[0].headline,
+    cornerTwist.invHeadline,
+    cornerTwist.headline,
     '2-corner twist invHeadline should flip ↻ and ↺',
   );
-  // Stage 1 (180° 3x1x1 block orient) and Stage 2 (2+2 block swap) are stage-self-inverse
-  const block3Stage = stages.find((s) => s.stageKey.startsWith('block:3×1×1'));
+  // In the blocks-first ordering, corners is twist-only (should not append a duplicate [mover]),
+  // and Stage 1 (180° 3x1x1 block orient) & Stage 2 (2+2 block swap) are stage-self-inverse
+  const blocksFirst = curateStages(g, [
+    'block:3×1×1:2C1E0M',
+    'block:2×1×1:1C1E0M',
+    'corners',
+    'edges',
+  ]);
+  const bfCorners = blocksFirst.find((s) => s.stageKey === 'corners');
+  assert.equal(bfCorners.algorithms.length, 1, '2-corner twist-only stage should not append duplicate mover');
   assert.equal(
-    block3Stage.algorithms[0].groupEffects[block3Stage.stageKey].isSelfInverse,
+    blocksFirst[0].algorithms[0].groupEffects[blocksFirst[0].stageKey].isSelfInverse,
     true,
     '180° 3x1x1 block reorientation should be marked stage-self-inverse',
   );
-  const block2Stage = stages.find((s) => s.stageKey.startsWith('block:2×1×1'));
   assert.equal(
-    block2Stage.algorithms[0].groupEffects[block2Stage.stageKey].isSelfInverse,
+    blocksFirst[1].algorithms[0].groupEffects[blocksFirst[1].stageKey].isSelfInverse,
     true,
     '2+2 block swap should be marked stage-self-inverse even when later stages are order > 2',
   );

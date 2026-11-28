@@ -2247,20 +2247,99 @@ function chooseBestStageOrder(naturalOrder, stageMeta, candidates) {
 
   const naturalIndex = new Map(naturalOrder.map((k, i) => [k, i]));
   const hasAnyCornerTwist = candidates.some((c) => c.cornerTwistPacked !== 0);
+
+  // Precompute per-stage odd parity bit for each candidate once (O(#candidates * k))
+  // so every ordering evaluation can compute exact upper-triangular GF(2) parity shortfall.
+  const candStageOdd = candidates.map((c) => {
+    const map = {};
+    for (let i = 0; i < naturalOrder.length; i++) {
+      const gk = naturalOrder[i];
+      const ge = c.groupEffects[gk];
+      if (!ge) continue;
+      let odd = 0;
+      for (let ci = 0; ci < ge.cycles.length; ci++) {
+        odd ^= (ge.cycles[ci].length - 1) & 1;
+      }
+      if (gk === 'block:3×1×1:0C2E1M') {
+        odd ^= ge.inPlace.length & 1;
+      }
+      if (odd) map[gk] = 1;
+    }
+    return map;
+  });
+  const candOddByExpr = new Map();
+  for (let i = 0; i < candidates.length; i++) {
+    candOddByExpr.set(candidates[i].exprText, {
+      oddMap: candStageOdd[i],
+      extra: candidates[i].extraParityBits || 0,
+    });
+  }
+
+  const insertGF2Echelon = (vec, basis) => {
+    let v = vec;
+    for (let i = 0; i < basis.length; i++) {
+      const b = basis[i];
+      if ((v ^ b) < v) v ^= b;
+    }
+    if (v === 0) return false;
+    basis.push(v);
+    basis.sort((a, b) => b - a);
+    return true;
+  };
+
   const evalOrder = (ord) => {
     const stages = curateStages(
       { status: 'ready', stageMeta, candidates, defaultStageOrder: ord },
       ord,
       { skipGroupClosure: true },
     );
+    const nOrd = ord.length;
+    const packParity = (oddMap, extra) => {
+      let bits = extra & 15;
+      for (let i = 0; i < nOrd; i++) {
+        if (oddMap[ord[i]]) bits |= 1 << (nOrd - 1 - i + 4);
+      }
+      return bits;
+    };
+
+    // Exact global GF(2) parity echelon basis ordered MSB->LSB by ord[0]..ord[nOrd-1], extra
+    const globalParityBasis = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const vec = packParity(candStageOdd[i], candidates[i].extraParityBits || 0);
+      if (vec !== 0) insertGF2Echelon(vec, globalParityBasis);
+    }
+
     let coupled = 0;
     let bigCoupled = 0;
     let uncoveredMovable = 0;
     let missingOri = 0;
+    let missingParity = 0;
     let noCycle = 0;
     let totalAlgs = 0;
     let effTotalRaw = 0;
     let effMaxRaw = 0;
+
+    // Walk backward to check suffix GF(2) parity span at every stage boundary
+    const suffixParityBasis = [];
+    for (let i = nOrd - 1; i >= 0; i--) {
+      const s = stages[i];
+      const cutLimit = 1 << (nOrd - i + 4);
+      for (let ai = 0; ai < s.algorithms.length; ai++) {
+        const a = s.algorithms[ai];
+        if (a.tag === 'coupled') continue;
+        const info = candOddByExpr.get(a.exprText);
+        if (!info) continue;
+        const vec = packParity(info.oddMap, info.extra);
+        if (vec !== 0 && vec < cutLimit) insertGF2Echelon(vec, suffixParityBasis);
+      }
+      let targetDim = 0;
+      for (let bi = 0; bi < globalParityBasis.length; bi++) {
+        if (globalParityBasis[bi] < cutLimit) targetDim++;
+      }
+      if (suffixParityBasis.length < targetDim) {
+        missingParity += targetDim - suffixParityBasis.length;
+      }
+    }
 
     for (let i = 0; i < stages.length; i++) {
       const s = stages[i];
@@ -2331,6 +2410,7 @@ function chooseBestStageOrder(naturalOrder, stageMeta, candidates) {
       bigCoupled,
       uncoveredMovable,
       missingOri,
+      missingParity,
       noCycle,
       compactScore: effTotalRaw + effMaxRaw * 1.5 + totalAlgs * 4,
       inversions: countOrderInversions(ord, naturalIndex),
@@ -2358,17 +2438,25 @@ function chooseBestStageOrder(naturalOrder, stageMeta, candidates) {
         sc.bigCoupled === bestScore.bigCoupled &&
         sc.uncoveredMovable === bestScore.uncoveredMovable &&
         sc.missingOri === bestScore.missingOri &&
+        sc.missingParity < bestScore.missingParity) ||
+      (sc.coupled === bestScore.coupled &&
+        sc.bigCoupled === bestScore.bigCoupled &&
+        sc.uncoveredMovable === bestScore.uncoveredMovable &&
+        sc.missingOri === bestScore.missingOri &&
+        sc.missingParity === bestScore.missingParity &&
         sc.noCycle < bestScore.noCycle) ||
       (sc.coupled === bestScore.coupled &&
         sc.bigCoupled === bestScore.bigCoupled &&
         sc.uncoveredMovable === bestScore.uncoveredMovable &&
         sc.missingOri === bestScore.missingOri &&
+        sc.missingParity === bestScore.missingParity &&
         sc.noCycle === bestScore.noCycle &&
         sc.compactScore < bestScore.compactScore) ||
       (sc.coupled === bestScore.coupled &&
         sc.bigCoupled === bestScore.bigCoupled &&
         sc.uncoveredMovable === bestScore.uncoveredMovable &&
         sc.missingOri === bestScore.missingOri &&
+        sc.missingParity === bestScore.missingParity &&
         sc.noCycle === bestScore.noCycle &&
         sc.compactScore === bestScore.compactScore &&
         sc.inversions < bestScore.inversions)
