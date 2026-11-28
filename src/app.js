@@ -758,11 +758,15 @@ document.addEventListener('DOMContentLoaded', () => {
           let expandBtn = null;
           let rawBox = null;
           const rawStrInit = alg.rawMoves.join(' ');
-          if (alg.exprText !== rawStrInit || (alg.invExprText && alg.invExprText !== rawStrInit)) {
+          const hasStructuredInv =
+            Boolean(alg.invExprText) &&
+            (alg.invExprText.includes('[') || alg.invExprText.includes('('));
+          if (alg.exprText !== rawStrInit || hasStructuredInv) {
             expandBtn = document.createElement('button');
             expandBtn.type = 'button';
             expandBtn.className = 'btn-link';
             expandBtn.textContent = 'expand moves';
+            expandBtn.hidden = alg.exprText === rawStrInit;
             expandBtn.addEventListener('click', () => {
               if (!rawBox) return;
               rawBox.hidden = !rawBox.hidden;
@@ -818,8 +822,12 @@ document.addEventListener('DOMContentLoaded', () => {
             lenSpan.textContent = `${activeMoves.length}m raw`;
             if (rawBox) {
               rawBox.textContent = activeRawStr;
-              if (expandBtn) expandBtn.hidden = activeExpr === activeRawStr;
-              if (activeExpr === activeRawStr) rawBox.hidden = true;
+              const isFlat = activeExpr === activeRawStr;
+              if (expandBtn) expandBtn.hidden = isFlat;
+              if (isFlat) {
+                rawBox.hidden = true;
+                if (expandBtn) expandBtn.textContent = 'expand moves';
+              }
             }
             if (twz) twz.href = twizzleUrl(activeExpr);
             preview3d.setState(getStateAfterMoves(activeMoves, 1), {

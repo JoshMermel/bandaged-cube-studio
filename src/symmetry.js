@@ -266,7 +266,7 @@ export function applySymmetryToSequence(moves, sym) {
 export function applySymmetryToExpr(exprText, sym) {
   if (!exprText || sym.isIdentity) return exprText;
   const map = sym.moveMap;
-  return exprText.replace(/(?<![A-Za-z])([UDFBRLMES](?:2|')?)/g, (tok) => map[tok] ?? tok);
+  return exprText.replace(/[UDFBRLMES](?:2|')?/g, (tok) => map[tok] ?? tok);
 }
 
 /**
