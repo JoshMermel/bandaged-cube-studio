@@ -22,6 +22,7 @@ import {
   createSolvedState,
   getStateAfterMoves,
 } from './cube3d.js';
+import { conjugateCubeState } from './cubie.js';
 import { curateStages, formatStageHeadline } from './guide.js';
 import { CubeNet } from './net-ui.js';
 import { analyzeShapespace } from './solver.js';
@@ -721,8 +722,8 @@ document.addEventListener('DOMContentLoaded', () => {
               .sort((a, b) => Number(a.isMirror) - Number(b.isMirror));
             for (let i = 0; i < orderedAuts.length; i++) {
               const sym = orderedAuts[i];
-              const symMoves = applySymmetryToSequence(alg.rawMoves, sym);
-              const sig = stageSig(getStateAfterMoves(symMoves, 1));
+              // O(26) conjugation of postState avoids re-simulating alg.rawMoves per symmetry
+              const sig = stageSig(conjugateCubeState(postState, sym));
               if (seenSigs.has(sig)) continue;
               seenSigs.add(sig);
               symVariants.push({

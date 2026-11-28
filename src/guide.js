@@ -2514,27 +2514,13 @@ function chooseBestStageOrder(naturalOrder, stageMeta, candidates, cornerCount =
   };
 }
 
-/**
- * Verify exact 48-facelet stage-by-stage stabilizer completeness for `guideOut.defaultStageOrder`.
- * On ~99.8% of cubes the fast-ranked order already has zero gaps and returns after one check.
- * On the rare ~0.2% with a gap:
- *   Phase A: Try remaining ranked stage orders to pick the cleanest zero-gap ordering.
- *   Phase B: If no ordering is gap-free, run targeted pair-product / commutator synthesis
- *            on `candidates` to synthesize the missing stage-preserving generator(s).
- *   Phase C: Record any still-unresolvable gap stages so the UI displays an honest note.
- */
-function verifyAndRescueStageStabilizers(
-  guideOut,
-  decomp,
-  rankedOrders,
-  { serializeCandidate, computeExtraParityBits, packCornerTwists },
-) {
+function createPerm48Expander(autSymIds, easySetupMoves) {
   const autSyms =
-    guideOut.autSymIds && guideOut.autSymIds.length > 0
-      ? guideOut.autSymIds.map((id) => SYM_PERM48[id])
+    autSymIds && autSymIds.length > 0
+      ? autSymIds.map((id) => SYM_PERM48[id])
       : [SYM_PERM48[0]];
 
-  const rawEasyMoves = guideOut.easySetupMoves || [];
+  const rawEasyMoves = easySetupMoves || [];
   const easyMove1 = rawEasyMoves.map((mv) => {
     const p = MOVE_PERM48[mv];
     return { face: mv[0], p, inv: inv48(p) };
@@ -2567,6 +2553,7 @@ function verifyAndRescueStageStabilizers(
     for (let wi = 0; wi < easySetups.length; wi++) {
       out.push(conj48(easySetups[wi].p, easySetups[wi].inv, perm));
     }
+    // Cross-conjugates of Aut and 1-move setups (capped to stay fast on high-symmetry cubes)
     if (autSyms.length > 1 && easyMove1.length > 0) {
       let added = 0;
       for (let si = 1; si < autSyms.length && added < 96; si++) {
@@ -2579,6 +2566,29 @@ function verifyAndRescueStageStabilizers(
     }
     return out;
   };
+
+  return { easyMove1, permCache, getPerm48, expandPerms48 };
+}
+
+/**
+ * Verify exact 48-facelet stage-by-stage stabilizer completeness for `guideOut.defaultStageOrder`.
+ * On ~99.8% of cubes the fast-ranked order already has zero gaps and returns after one check.
+ * On the rare ~0.2% with a gap:
+ *   Phase A: Try remaining ranked stage orders to pick the cleanest zero-gap ordering.
+ *   Phase B: If no ordering is gap-free, run targeted 1-step pair-product/commutator synthesis
+ *            first across ranked orders, then depth-2 MITM only if still needed.
+ *   Phase C: Record any still-unresolvable gap stages so the UI displays an honest note.
+ */
+function verifyAndRescueStageStabilizers(
+  guideOut,
+  decomp,
+  rankedOrders,
+  { serializeCandidate, computeExtraParityBits, packCornerTwists },
+) {
+  const { easyMove1, permCache, getPerm48, expandPerms48 } = createPerm48Expander(
+    guideOut.autSymIds,
+    guideOut.easySetupMoves,
+  );
 
   const buildOrderedBase = (ord) => {
     const baseOrder = [];
@@ -2609,17 +2619,18 @@ function verifyAndRescueStageStabilizers(
 
   const getTrueGens = () => {
     const gens = [];
-    for (let i = 0; i < guideOut.candidates.length; i++) {
-      gens.push(getPerm48(guideOut.candidates[i]));
-    }
+    // Insert single-move easy setups first so open/high-symmetry cubes close G immediately
     for (let i = 0; i < easyMove1.length; i++) {
       gens.push(easyMove1[i].p);
+    }
+    for (let i = 0; i < guideOut.candidates.length; i++) {
+      gens.push(getPerm48(guideOut.candidates[i]));
     }
     return gens;
   };
 
   const evaluateOrderStabilizers = (ord) => {
-    const stages = curateStages(guideOut, ord);
+    const stages = curateStages(guideOut, ord, { skipExtras: true });
     if (stages.some((s) => s.algorithms.some((a) => a.tag === 'coupled'))) {
       return { coupled: true, gaps: [] };
     }
@@ -2656,27 +2667,29 @@ function verifyAndRescueStageStabilizers(
   }
 
   // Phase A: Scan remaining ranked permutations for the cleanest zero-gap ordering
+  const evalCache = new Map();
+  evalCache.set(0, initialEval);
   for (let i = 1; i < rankedOrders.length; i++) {
     const ord = rankedOrders[i];
     const res = evaluateOrderStabilizers(ord);
+    evalCache.set(i, res);
     if (!res.coupled && res.gaps.length === 0) {
       guideOut.defaultStageOrder = ord;
       return;
     }
   }
 
-  // Phase B: Targeted on-demand pair-product / commutator / MITM synthesis on gapped stages.
-  // Try ranked orders starting with the bestOrder; if a stage placed at the very end still
-  // resists synthesis (e.g. fixing all 8 edges before 3 corners on 0x10040000000C01),
-  // trying an order with that stage earlier finds a short generator and achieves zero gaps.
+  // Phase B: Targeted on-demand synthesis on gapped stages.
+  // Run fast 1-step pair synthesis across ranked orders first; only invoke depth-2 MITM
+  // if 1-step synthesis couldn't close all gaps on any ordering.
   const candPool = guideOut.candidates.map((c) => {
     const outer = expandSlicesToOuterMoves(c.rawMoves).moves;
     const cs = getCompactStateAfterMoves(outer);
-    return { c, outer, cs, inv: invertCompact(cs) };
+    return { c, outer, invOuter: invertSequence(outer), cs, inv: invertCompact(cs) };
   });
   candPool.sort((a, b) => a.outer.length - b.outer.length);
 
-  const tryRescueOnOrder = (ord, evalRes) => {
+  const tryRescueOnOrder = (ord, evalRes, allowMitm) => {
     if (evalRes.coupled) return { resolved: false, evalRes };
     const { baseOrder, stageCutStart, bsgsG, stages } = evalRes;
     const bsgsSuffix = createStageBSGS(48, baseOrder);
@@ -2723,68 +2736,64 @@ function verifyAndRescueStageStabilizers(
       };
 
       const existingExprs = new Set(guideOut.candidates.map((c) => c.exprText));
-      const hits = [];
-      const maxPairs = Math.min(candPool.length, 60);
-      for (let i = 0; i < maxPairs; i++) {
-        const A = candPool[i];
-        for (let j = 0; j < maxPairs; j++) {
-          if (i === j) continue;
-          const B = candPool[j];
-          const trials = [
-            { cs: composeCompact(A.cs, B.cs), makeMoves: () => [...A.outer, ...B.outer] },
-            {
-              cs: composeCompact(A.cs, B.inv),
-              makeMoves: () => [...A.outer, ...invertSequence(B.outer)],
-            },
-            {
-              cs: conjugateByCompact(A.cs, B.cs, A.inv),
-              makeMoves: () => [...A.outer, ...B.outer, ...invertSequence(A.outer)],
-            },
-            {
-              cs: commutatorCompact(A.cs, B.cs, A.inv, B.inv),
-              makeMoves: () => [
-                ...A.outer,
-                ...B.outer,
-                ...invertSequence(A.outer),
-                ...invertSequence(B.outer),
-              ],
-            },
-          ];
-          for (let ti = 0; ti < trials.length; ti++) {
-            const { cs, makeMoves } = trials[ti];
-            if (!fixesEarlier(cs) || !touchesSuffix(cs)) continue;
-            const rawOuter = simplifySequence(makeMoves());
-            if (rawOuter.length === 0 || rawOuter.length > 160) continue;
-            const p48 = movesToPerm48(rawOuter);
-            if (bsgsSuffix.contains(p48)) continue;
-            hits.push({ cs, rawOuter, p48 });
+      const commitHits = (hits) => {
+        hits.sort((a, b) => a.rawOuter.length - b.rawOuter.length);
+        for (let hi = 0; hi < hits.length && bsgsSuffix.orderFrom(cut) < trueOrd; hi++) {
+          const { cs, rawOuter, p48 } = hits[hi];
+          if (bsgsSuffix.contains(p48)) continue;
+          const expr = makeBaseExpr(rawOuter);
+          const pa = analyzeCompactPieceState(cs, decomp);
+          if (pa.isIdentity) continue;
+          const serialized = serializeCandidate(
+            expr,
+            cs,
+            pa,
+            computeExtraParityBits(cs),
+            pa.byGroup.get('corners')?.affectedCount ? packCornerTwists(cs) : 0,
+          );
+          if (!serialized || existingExprs.has(serialized.exprText)) continue;
+          existingExprs.add(serialized.exprText);
+          guideOut.candidates.push(serialized);
+          permCache.set(serialized.exprText, p48);
+          bsgsSuffix.addGenerators(expandPerms48(p48));
+          addedAny = true;
+        }
+      };
+
+      if (!allowMitm) {
+        const hits = [];
+        const maxPairs = Math.min(candPool.length, 60);
+        for (let i = 0; i < maxPairs; i++) {
+          const A = candPool[i];
+          for (let j = 0; j < maxPairs; j++) {
+            if (i === j) continue;
+            const B = candPool[j];
+            const trials = [
+              { cs: composeCompact(A.cs, B.cs), makeMoves: () => [...A.outer, ...B.outer] },
+              { cs: composeCompact(A.cs, B.inv), makeMoves: () => [...A.outer, ...B.invOuter] },
+              {
+                cs: conjugateByCompact(A.cs, B.cs, A.inv),
+                makeMoves: () => [...A.outer, ...B.outer, ...A.invOuter],
+              },
+              {
+                cs: commutatorCompact(A.cs, B.cs, A.inv, B.inv),
+                makeMoves: () => [...A.outer, ...B.outer, ...A.invOuter, ...B.invOuter],
+              },
+            ];
+            for (let ti = 0; ti < trials.length; ti++) {
+              const { cs, makeMoves } = trials[ti];
+              if (!fixesEarlier(cs) || !touchesSuffix(cs)) continue;
+              const rawOuter = simplifySequence(makeMoves());
+              if (rawOuter.length === 0 || rawOuter.length > 160) continue;
+              const p48 = movesToPerm48(rawOuter);
+              if (bsgsSuffix.contains(p48)) continue;
+              hits.push({ cs, rawOuter, p48 });
+            }
           }
         }
-      }
-
-      hits.sort((a, b) => a.rawOuter.length - b.rawOuter.length);
-      for (let hi = 0; hi < hits.length && bsgsSuffix.orderFrom(cut) < trueOrd; hi++) {
-        const { cs, rawOuter, p48 } = hits[hi];
-        if (bsgsSuffix.contains(p48)) continue;
-        const expr = makeBaseExpr(rawOuter);
-        const pa = analyzeCompactPieceState(cs, decomp);
-        if (pa.isIdentity) continue;
-        const serialized = serializeCandidate(
-          expr,
-          cs,
-          pa,
-          computeExtraParityBits(cs),
-          pa.byGroup.get('corners')?.affectedCount ? packCornerTwists(cs) : 0,
-        );
-        if (!serialized || existingExprs.has(serialized.exprText)) continue;
-        existingExprs.add(serialized.exprText);
-        guideOut.candidates.push(serialized);
-        permCache.set(serialized.exprText, p48);
-        bsgsSuffix.addGenerators(expandPerms48(p48));
-        addedAny = true;
-      }
-
-      if (bsgsSuffix.orderFrom(cut) < trueOrd) {
+        commitHits(hits);
+      } else {
+        // Lazy-move depth-2 MITM on `earlierSig`: only simplify moves on bucket collisions
         const earlierSig = (cs) => {
           let s = '';
           for (let i = 0; i < earlierCubies.length; i++) {
@@ -2804,7 +2813,7 @@ function verifyAndRescueStageStabilizers(
 
         const mitmPool = candPool.slice(0, 45);
         const byEarlier = new Map();
-        const addEntry = (cs, moves) => {
+        const addEntry = (cs, estLen, parts) => {
           const es = earlierSig(cs);
           const ss = suffixSig(cs);
           let arr = byEarlier.get(es);
@@ -2814,40 +2823,42 @@ function verifyAndRescueStageStabilizers(
           }
           for (let i = 0; i < arr.length; i++) {
             if (arr[i].ss === ss) {
-              if (moves.length < arr[i].moves.length) {
+              if (estLen < arr[i].estLen) {
                 arr[i].cs = cs;
-                arr[i].moves = moves;
+                arr[i].estLen = estLen;
+                arr[i].parts = parts;
               }
               return;
             }
           }
-          if (arr.length < 6) arr.push({ cs, moves, ss });
+          if (arr.length < 6) arr.push({ cs, estLen, parts, ss });
         };
 
-        addEntry(COMPACT_IDENTITY, []);
+        addEntry(COMPACT_IDENTITY, 0, []);
         for (let i = 0; i < mitmPool.length; i++) {
-          addEntry(mitmPool[i].cs, mitmPool[i].outer);
-          addEntry(mitmPool[i].inv, invertSequence(mitmPool[i].outer));
+          const A = mitmPool[i];
+          addEntry(A.cs, A.outer.length, [A.outer]);
+          addEntry(A.inv, A.invOuter.length, [A.invOuter]);
         }
         for (let i = 0; i < mitmPool.length; i++) {
           const A = mitmPool[i];
-          const aInvMoves = invertSequence(A.outer);
           for (let j = 0; j < mitmPool.length; j++) {
             const B = mitmPool[j];
-            if (A.outer.length + B.outer.length > 64) continue;
-            const bInvMoves = invertSequence(B.outer);
-            const pairs = [
-              [A.cs, A.outer, B.cs, B.outer],
-              [A.cs, A.outer, B.inv, bInvMoves],
-              [A.inv, aInvMoves, B.cs, B.outer],
-              [A.inv, aInvMoves, B.inv, bInvMoves],
-            ];
-            for (let pi = 0; pi < pairs.length; pi++) {
-              const [ca, ma, cb, mb] = pairs[pi];
-              addEntry(composeCompact(ca, cb), simplifySequence([...ma, ...mb]));
-            }
+            const estLen = A.outer.length + B.outer.length;
+            if (estLen > 64) continue;
+            addEntry(composeCompact(A.cs, B.cs), estLen, [A.outer, B.outer]);
+            addEntry(composeCompact(A.cs, B.inv), estLen, [A.outer, B.invOuter]);
+            addEntry(composeCompact(A.inv, B.cs), estLen, [A.invOuter, B.outer]);
+            addEntry(composeCompact(A.inv, B.inv), estLen, [A.invOuter, B.invOuter]);
           }
         }
+
+        const materialize = (parts) =>
+          parts.length === 0
+            ? []
+            : parts.length === 1
+              ? parts[0]
+              : [...parts[0], ...parts[1]];
 
         const mitmHits = [];
         for (const arr of byEarlier.values()) {
@@ -2857,8 +2868,8 @@ function verifyAndRescueStageStabilizers(
               const diff = composeCompact(arr[i].cs, invertCompact(arr[j].cs));
               if (!fixesEarlier(diff) || !touchesSuffix(diff)) continue;
               const rawOuter = simplifySequence([
-                ...arr[i].moves,
-                ...invertSequence(arr[j].moves),
+                ...materialize(arr[i].parts),
+                ...invertSequence(materialize(arr[j].parts)),
               ]);
               if (rawOuter.length === 0 || rawOuter.length > 160) continue;
               const p48 = movesToPerm48(rawOuter);
@@ -2867,28 +2878,7 @@ function verifyAndRescueStageStabilizers(
             }
           }
         }
-
-        mitmHits.sort((a, b) => a.rawOuter.length - b.rawOuter.length);
-        for (let hi = 0; hi < mitmHits.length && bsgsSuffix.orderFrom(cut) < trueOrd; hi++) {
-          const { cs, rawOuter, p48 } = mitmHits[hi];
-          if (bsgsSuffix.contains(p48)) continue;
-          const expr = makeBaseExpr(rawOuter);
-          const pa = analyzeCompactPieceState(cs, decomp);
-          if (pa.isIdentity) continue;
-          const serialized = serializeCandidate(
-            expr,
-            cs,
-            pa,
-            computeExtraParityBits(cs),
-            pa.byGroup.get('corners')?.affectedCount ? packCornerTwists(cs) : 0,
-          );
-          if (!serialized || existingExprs.has(serialized.exprText)) continue;
-          existingExprs.add(serialized.exprText);
-          guideOut.candidates.push(serialized);
-          permCache.set(serialized.exprText, p48);
-          bsgsSuffix.addGenerators(expandPerms48(p48));
-          addedAny = true;
-        }
+        commitHits(mitmHits);
       }
     }
 
@@ -2896,11 +2886,25 @@ function verifyAndRescueStageStabilizers(
     return { resolved: !finalEval.coupled && finalEval.gaps.length === 0, evalRes: finalEval };
   };
 
+  // Pass B1: Fast 1-step synthesis across ranked orders
   let bestResidual = initialEval;
   for (let ri = 0; ri < rankedOrders.length; ri++) {
     const ord = rankedOrders[ri];
-    const evalRes = ri === 0 ? initialEval : evaluateOrderStabilizers(ord);
-    const { resolved, evalRes: afterEval } = tryRescueOnOrder(ord, evalRes);
+    const evalRes = evalCache.get(ri);
+    const { resolved, evalRes: afterEval } = tryRescueOnOrder(ord, evalRes, false);
+    evalCache.set(ri, afterEval);
+    if (resolved) {
+      guideOut.defaultStageOrder = ord;
+      return;
+    }
+    if (ri === 0) bestResidual = afterEval;
+  }
+
+  // Pass B2: Lazy depth-2 MITM synthesis only if B1 couldn't resolve any ordering
+  for (let ri = 0; ri < rankedOrders.length; ri++) {
+    const ord = rankedOrders[ri];
+    const evalRes = evalCache.get(ri);
+    const { resolved, evalRes: afterEval } = tryRescueOnOrder(ord, evalRes, true);
     if (resolved) {
       guideOut.defaultStageOrder = ord;
       return;
@@ -3022,7 +3026,7 @@ function describeStageAlgorithm(candidate, stageKey, stageMeta, laterStageKeys) 
  */
 export function curateStages(guideData, stageOrder, options = {}) {
   if (guideData.status !== 'ready') return [];
-  const { skipGroupClosure = false } = options;
+  const { skipGroupClosure = false, skipExtras = false } = options;
 
   const { stageMeta, candidates } = guideData;
   const order = stageOrder && stageOrder.length > 0 ? stageOrder : guideData.defaultStageOrder;
@@ -3789,57 +3793,10 @@ export function curateStages(guideData, stageOrder, options = {}) {
   // Stages `k..end` (+ Aut(cube) + 1-2 move easy setups) generate the EXACT same 48-facelet
   // puzzle subgroup as all stage-preserving candidates in `guideData.candidates`.
   if (!skipGroupClosure && candidates.length > 1) {
-    const autSyms =
-      guideData.autSymIds && guideData.autSymIds.length > 0
-        ? guideData.autSymIds.map((id) => SYM_PERM48[id])
-        : [SYM_PERM48[0]];
-
-    const rawEasyMoves = guideData.easySetupMoves || [];
-    const easyMove1 = rawEasyMoves.map((mv) => {
-      const p = MOVE_PERM48[mv];
-      return { face: mv[0], p, inv: inv48(p) };
-    });
-    const easySetups = [];
-    for (let i = 0; i < easyMove1.length; i++) easySetups.push(easyMove1[i]);
-    for (let i = 0; i < easyMove1.length && easySetups.length < 48; i++) {
-      for (let j = 0; j < easyMove1.length && easySetups.length < 48; j++) {
-        if (easyMove1[i].face === easyMove1[j].face) continue;
-        const p = mul48(easyMove1[i].p, easyMove1[j].p);
-        easySetups.push({ p, inv: inv48(p) });
-      }
-    }
-
-    const permCache = new Map();
-    const getPerm48 = (c) => {
-      let p = permCache.get(c.exprText);
-      if (!p) {
-        p = movesToPerm48(c.rawMoves);
-        permCache.set(c.exprText, p);
-      }
-      return p;
-    };
-
-    const expandPerms48 = (perm) => {
-      const out = [];
-      for (let si = 0; si < autSyms.length; si++) {
-        out.push(conj48(autSyms[si].p, autSyms[si].inv, perm));
-      }
-      for (let wi = 0; wi < easySetups.length; wi++) {
-        out.push(conj48(easySetups[wi].p, easySetups[wi].inv, perm));
-      }
-      // Cross-conjugates of Aut and 1-move setups (capped to stay fast on high-symmetry cubes)
-      if (autSyms.length > 1 && easyMove1.length > 0) {
-        let added = 0;
-        for (let si = 1; si < autSyms.length && added < 96; si++) {
-          const sp = conj48(autSyms[si].p, autSyms[si].inv, perm);
-          for (let wi = 0; wi < easyMove1.length && added < 96; wi++) {
-            out.push(conj48(easyMove1[wi].p, easyMove1[wi].inv, sp));
-            added++;
-          }
-        }
-      }
-      return out;
-    };
+    const { getPerm48, expandPerms48 } = createPerm48Expander(
+      guideData.autSymIds,
+      guideData.easySetupMoves,
+    );
 
     const bsgsSuffix = createStageBSGS(48);
 
@@ -3920,7 +3877,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
   // Prioritize small, low-support cycles/swaps/flips touching pieces or piece slots not yet
   // directly covered by the shown algorithms (so a solver with little scratch space gets
   // surgical alternatives on different pieces first, before larger multi-cycles).
-  if (!skipGroupClosure) {
+  if (!skipGroupClosure && !skipExtras) {
     const MAX_EXTRAS = 24;
     for (let k = 0; k < order.length; k++) {
       const stageKey = order[k];

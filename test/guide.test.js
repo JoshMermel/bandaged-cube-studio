@@ -508,12 +508,15 @@ test('chooseBestStageOrder evaluates all permutations for guide compactness (Lio
   // Equator should choose edges before 3x1x1 blocks so stage-by-stage stabilizers are 100% exact
   const gEq = buildGuideData(0x300c0000000c03n);
   assert.deepEqual(gEq.defaultStageOrder, ['edges', 'block:3×1×1:2C1E0M']);
-  // 0x20180180C00806 should synthesize the pure 2-edge flip via MITM rescue with zero stabilizer gaps
+  // 0x20180180C00806 should achieve zero stabilizer gaps with concise algorithms (<= 30m)
   const gMitm = buildGuideData(0x20180180c00806n);
   assert.equal(gMitm.stabilizerGapKeys, undefined, '0x20180180C00806 should have zero stabilizer gaps');
-  const mitmEdges = curateStages(gMitm, gMitm.defaultStageOrder).find((s) => s.stageKey === 'edges');
+  const mitmStages = curateStages(gMitm, gMitm.defaultStageOrder);
+  const mitmMaxRaw = Math.max(
+    ...mitmStages.flatMap((s) => s.algorithms.map((a) => a.rawMoves.length)),
+  );
   assert.ok(
-    mitmEdges.algorithms.some((a) => a.tag === 'flip' && a.rawMoves.length <= 60),
-    '0x20180180C00806 should synthesize a concise pure 2-edge flip',
+    mitmMaxRaw <= 35,
+    `0x20180180C00806 should have concise rescued algorithms (<= 35m), got max ${mitmMaxRaw}m`,
   );
 });
