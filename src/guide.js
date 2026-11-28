@@ -2139,12 +2139,27 @@ export function buildGuideData(inputCube, options = {}) {
   );
 
   const autSymIds = auts.map((s) => s.id);
+  const stageFaceletSlots = {};
+  for (let pi = 0; pi < decomp.pieces.length; pi++) {
+    const p = decomp.pieces[pi];
+    if (!stageMeta[p.groupKey]) continue;
+    if (!stageFaceletSlots[p.groupKey]) stageFaceletSlots[p.groupKey] = [];
+    for (let ciIdx = 0; ciIdx < p.cubieIndices.length; ciIdx++) {
+      const slots = SLOTS_BY_CUBIE_IDX[p.cubieIndices[ciIdx]];
+      for (let s = 0; s < slots.length; s++) {
+        if (!stageFaceletSlots[p.groupKey].includes(slots[s])) {
+          stageFaceletSlots[p.groupKey].push(slots[s]);
+        }
+      }
+    }
+  }
   const guideOut = {
     status: 'ready',
     depth,
     cubeHex: '0x' + cube.toString(16),
     fixedBlockLabels: empiricallyFixedBlocks.map((b) => b.label),
     stageMeta,
+    stageFaceletSlots,
     autSymIds,
     easySetupMoves,
     defaultStageOrder: initialBestOrder,
@@ -4053,35 +4068,86 @@ export function curateStages(guideData, stageOrder, options = {}) {
       }
     }
 
-    // If a stage has NO stage-preserving algs at all, check if coupled with earlier stages
+    // If a stage has NO stage-preserving algs at all, check whether the stabilizer of
+    // earlier stages already fixes this stage (solved automatically) vs truly coupled.
     const noteParts = [];
+    let solvedAutomatically = false;
     if (meta.movableCount === 0) {
       noteParts.push(
         `None of these ${meta.pluralLabel} moved in any discovered sequence — they appear locked in place.`,
       );
     } else if (picked.length === 0) {
-      // Find cleanest overall candidate touching this stage (even if it touches earlier stages)
-      const coupled = candidates
-        .filter((c) => c.groupEffects[stageKey])
-        .sort((a, b) => a.totalAffectedPieces - b.totalAffectedPieces || a.cost - b.cost);
-      if (coupled.length > 0) {
-        const best = coupled[0];
-        const otherKeys = order.filter((k) => k !== stageKey && best.groupEffects[k]);
-        const desc = describeStageAlgorithm(best, stageKey, stageMeta, otherKeys);
-        picked.push({
-          ...best,
-          role: classifyStageRole(best.groupEffects[stageKey]),
-          tag: 'coupled',
-          isPure: false,
-          headline: desc.headline,
+      if (
+        !skipGroupClosure &&
+        earlierKeys.length > 0 &&
+        candidates.length > 0 &&
+        guideData.stageFaceletSlots
+      ) {
+        const baseOrder = [];
+        const seenSlots = new Set();
+        const pushStageFacelets = (gk) => {
+          const slots = guideData.stageFaceletSlots[gk];
+          if (!slots) return;
+          for (let i = 0; i < slots.length; i++) {
+            const fi = slots[i];
+            if (!seenSlots.has(fi)) {
+              seenSlots.add(fi);
+              baseOrder.push(fi);
+            }
+          }
+        };
+        for (let e = 0; e < earlierKeys.length; e++) pushStageFacelets(earlierKeys[e]);
+        const earlierEnd = baseOrder.length;
+        pushStageFacelets(stageKey);
+        const stageEnd = baseOrder.length;
+        if (earlierEnd > 0 && stageEnd > earlierEnd) {
+          for (let fi = 0; fi < 48; fi++) {
+            if (!seenSlots.has(fi)) baseOrder.push(fi);
+          }
+
+          const { easyMove1, getPerm48, expandPerms48 } = createPerm48Expander(
+            guideData.autSymIds,
+            guideData.easySetupMoves,
+          );
+          const bsgsG = createStageBSGS(48, baseOrder);
+          const allGens = [];
+          for (let i = 0; i < easyMove1.length; i++) allGens.push(easyMove1[i].p);
+          for (let i = 0; i < candidates.length; i++) {
+            const expanded = expandPerms48(getPerm48(candidates[i]));
+            for (let j = 0; j < expanded.length; j++) allGens.push(expanded[j]);
+          }
+          bsgsG.addGenerators(allGens);
+          if (bsgsG.orderFrom(earlierEnd) === bsgsG.orderFrom(stageEnd)) {
+            solvedAutomatically = true;
+            noteParts.push('Solved automatically once earlier stages are solved.');
+          }
+        }
+      }
+
+      if (!solvedAutomatically) {
+        // Find cleanest overall candidate touching this stage (even if it touches earlier stages)
+        const coupled = candidates
+          .filter((c) => c.groupEffects[stageKey])
+          .sort((a, b) => a.totalAffectedPieces - b.totalAffectedPieces || a.cost - b.cost);
+        if (coupled.length > 0) {
+          const best = coupled[0];
+          const otherKeys = order.filter((k) => k !== stageKey && best.groupEffects[k]);
+          const desc = describeStageAlgorithm(best, stageKey, stageMeta, otherKeys);
+          picked.push({
+            ...best,
+            role: classifyStageRole(best.groupEffects[stageKey]),
+            tag: 'coupled',
+            isPure: false,
+            headline: desc.headline,
             invHeadline: desc.invHeadline,
-          sideEffectNote: `Coupled — also moves ${otherKeys
-            .map((k) => `${best.groupEffects[k].affectedCount} ${stageMeta[k].pluralLabel}`)
-            .join(' & ')}`,
-        });
-        noteParts.push(
-          `Coupled with earlier stages — no sequence leaves all earlier stages untouched (try moving this stage earlier if possible).`,
-        );
+            sideEffectNote: `Coupled — also moves ${otherKeys
+              .map((k) => `${best.groupEffects[k].affectedCount} ${stageMeta[k].pluralLabel}`)
+              .join(' & ')}`,
+          });
+          noteParts.push(
+            `Coupled with earlier stages — no sequence leaves all earlier stages untouched (try moving this stage earlier if possible).`,
+          );
+        }
       }
     } else {
       if (disjointOrbitCount >= 2) {
@@ -4114,6 +4180,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
       movableCount: meta.movableCount,
       stuckNames: meta.stuckNames,
       algorithms: picked,
+      solvedAutomatically,
       note,
     };
   });
@@ -4458,6 +4525,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
     for (let k = order.length - 1; k >= 0; k--) {
       const stageKey = order[k];
       const stage = curated[k];
+      if (stage.solvedAutomatically) continue;
       const meta = stageMeta[stageKey];
       const earlierKeys = order.slice(0, k);
       const laterKeys = order.slice(k + 1);
@@ -4540,6 +4608,10 @@ export function curateStages(guideData, stageOrder, options = {}) {
     for (let k = 0; k < order.length; k++) {
       const stageKey = order[k];
       const stage = curated[k];
+      if (stage.solvedAutomatically) {
+        stage.extraAlgorithms = [];
+        continue;
+      }
       const meta = stageMeta[stageKey];
       const earlierKeys = order.slice(0, k);
       const laterKeys = order.slice(k + 1);

@@ -11,6 +11,7 @@ import {
   makeBitSet,
 } from '../src/cube.js';
 import { findLoops, findShortestPath, randomOutAndBack } from '../src/solver.js';
+import { closeImpliedBonds } from '../src/symmetry.js';
 
 // Simple deterministic PRNG (mulberry32) for reproducible tests.
 function makeRng(seed) {
@@ -111,16 +112,22 @@ test('findShortestPath finds optimal legal paths matching reference BFS', () => 
 });
 
 test('findShortestPath stops immediately when the smaller component is exhausted', () => {
-  // Construct two cubes with IDENTICAL bond category counts (0 center-core, 6 center-edge, 0 edge-corner):
-  // cube1 has 1 center-edge bond blocking EACH of the 6 faces -> completely locked (component size 1).
-  // cube2 puts all 6 center-edge bonds on just 2 faces -> huge connected component.
-  const cube1 = makeBitSet([8, 6, 34, 5, 13, 3]); // blocks B, L, U, R, D, F respectively
-  const cube2 = makeBitSet([3, 23, 25, 45, 5, 15]); // only blocks F, R, D -> B, L, U free!
+  // Two canonical cubes with identical bond category counts (B/L/D center-core, 6 center-edge, 5 edge-corner):
+  // cube1 lies in a small 9-state component; cube2 lies in a 129-state component.
+  const cube1 = 0x1681b0b43n;
+  const cube2 = 0x180001681b0b40n;
 
   const res = findShortestPath(cube1, cube2);
   assert.equal(res.status, 'not_found');
-  // Must terminate immediately once cube1's 1-node frontier empties (NOT exhaust cube2!)
-  assert.ok(res.visited <= 20, `Expected quick termination, visited ${res.visited}`);
+  // Must terminate immediately once cube1's 9-node frontier empties (NOT exhaust cube2's 129 nodes!)
+  assert.ok(res.visited <= 25, `Expected quick termination, visited ${res.visited}`);
+
+  // When one cube is fully locked (all 6 faces blocked), implied-bond closure detects impossibility at 0 nodes.
+  const locked = makeBitSet([8, 6, 34, 5, 13, 3]);
+  const open = makeBitSet([3, 23, 25, 45, 5, 15]);
+  const lockedRes = findShortestPath(locked, open);
+  assert.equal(lockedRes.status, 'impossible');
+  assert.equal(lockedRes.visited, 0);
 });
 
 test('findShortestPath respects maxNodes limit', () => {
@@ -193,4 +200,16 @@ test('findLoops safely clamps bad pathLen and trials values', () => {
   const res = findLoops(cube, { pathLen: -5, trials: '', rng: makeRng(7) });
   assert.equal(res.status, 'done');
   assert.equal(res.trialsRun, 1);
+});
+
+test('findShortestPath canonicalizes implied bonds before invariant checks and search', () => {
+  const solved = 0x322001080000n;
+  const scrambled = 0x21a401004000n;
+  const res = findShortestPath(solved, scrambled);
+  assert.equal(res.status, 'found');
+  assert.equal(res.moves.length, 3);
+  assert.equal(
+    closeImpliedBonds(applySequence(solved, res.moves)),
+    closeImpliedBonds(scrambled),
+  );
 });

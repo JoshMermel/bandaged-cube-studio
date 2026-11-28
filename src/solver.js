@@ -27,7 +27,7 @@ import {
   invertCubeState,
   serializeCubeState,
 } from './cubie.js';
-import { getShapeAutomorphisms } from './symmetry.js';
+import { closeImpliedBonds, getShapeAutomorphisms } from './symmetry.js';
 
 export const DEFAULT_MAX_NODES = 1_500_000;
 
@@ -172,13 +172,20 @@ export function analyzeShapespace(cube, options = {}) {
  * Find a shortest move sequence (in HTM / face-turn metric) transforming
  * `cube1` into `cube2` via bidirectional BFS.
  */
-export function findShortestPath(cube1, cube2, options = {}) {
+export function findShortestPath(rawCube1, rawCube2, options = {}) {
   const {
     randomize = false,
     maxNodes = DEFAULT_MAX_NODES,
     onProgress = null,
     rng = Math.random,
   } = options;
+
+  if (rawCube1 === rawCube2) {
+    return { status: 'equal', moves: [], visited: 0 };
+  }
+
+  const cube1 = closeImpliedBonds(rawCube1);
+  const cube2 = closeImpliedBonds(rawCube2);
 
   if (cube1 === cube2) {
     return { status: 'equal', moves: [], visited: 0 };

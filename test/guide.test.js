@@ -202,13 +202,26 @@ test('buildGuideData detects pure shape-shifting puzzles with trivial piece grou
   assert.equal(data.exploredShapes, 116);
 });
 
-test('stratified basePool guarantees coverage for all movable stages on 0x10840000000C03', () => {
+test('auto-solved stages on 0x10840000000C03 are not mislabeled as coupled', () => {
   const cube = 0x10840000000c03n;
   const data = buildGuideData(cube, { depth: 'fast' });
   assert.equal(data.status, 'ready');
   const stages = curateStages(data, data.defaultStageOrder);
+  assert.equal(
+    stages.some((s) => s.algorithms.some((a) => a.tag === 'coupled')),
+    false,
+    'Should not emit coupled stage-breaking algorithms',
+  );
+  const cornersStage = stages.find((s) => s.stageKey === 'corners');
+  assert.ok(cornersStage, 'Expected corners stage');
+  assert.equal(cornersStage.solvedAutomatically, true);
+  assert.equal(cornersStage.algorithms.length, 0);
+  assert.deepEqual(cornersStage.extraAlgorithms, []);
+  assert.match(cornersStage.note, /Solved automatically/i);
   for (const s of stages) {
-    assert.ok(s.algorithms.length >= 1, `Stage "${s.title}" should have at least 1 algorithm`);
+    if (!s.solvedAutomatically) {
+      assert.ok(s.algorithms.length >= 1, `Stage "${s.title}" should have at least 1 algorithm`);
+    }
   }
 });
 
