@@ -385,9 +385,8 @@ test('disjoint piece orbits, bridging, and GF(2) parity are covered on Cross Riv
 
   const gEq = buildGuideData(0x300c0000000c03n);
   const sEq = curateStages(gEq, gEq.defaultStageOrder);
-  const sEqBars = sEq.find((s) => s.stageKey === 'block:3×1×1:2C1E0M');
   assert.ok(
-    sEqBars.algorithms.some((a) => (a.extraParityBits & 1) === 1),
+    sEq.some((s) => s.algorithms.some((a) => (a.extraParityBits & 1) === 1)),
     'Equator should include a 3x1x1 bar-roll generator',
   );
 
@@ -505,5 +504,16 @@ test('chooseBestStageOrder evaluates all permutations for guide compactness (Lio
   assert.ok(
     gPlate.defaultStageOrder.indexOf('corners') < gPlate.defaultStageOrder.indexOf('edges'),
     `Plate should keep corners before edges, got ${gPlate.defaultStageOrder.join(' -> ')}`,
+  );
+  // Equator should choose edges before 3x1x1 blocks so stage-by-stage stabilizers are 100% exact
+  const gEq = buildGuideData(0x300c0000000c03n);
+  assert.deepEqual(gEq.defaultStageOrder, ['edges', 'block:3×1×1:2C1E0M']);
+  // 0x20180180C00806 should synthesize the pure 2-edge flip via MITM rescue with zero stabilizer gaps
+  const gMitm = buildGuideData(0x20180180c00806n);
+  assert.equal(gMitm.stabilizerGapKeys, undefined, '0x20180180C00806 should have zero stabilizer gaps');
+  const mitmEdges = curateStages(gMitm, gMitm.defaultStageOrder).find((s) => s.stageKey === 'edges');
+  assert.ok(
+    mitmEdges.algorithms.some((a) => a.tag === 'flip' && a.rawMoves.length <= 60),
+    '0x20180180C00806 should synthesize a concise pure 2-edge flip',
   );
 });

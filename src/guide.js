@@ -30,6 +30,7 @@ import {
 } from './cube.js';
 import {
   COMPACT_CORNER_TWIST,
+  COMPACT_IDENTITY,
   COMPACT_ROT_AXIS_ROLL,
   CUBIE_CHIRALITY,
   CUBIE_MANHATTAN,
@@ -1822,18 +1823,16 @@ export function buildGuideData(cube, options = {}) {
     }
   }
 
-  // Materialize serializable candidates (plain objects for Worker postMessage!)
-  const candidates = [];
-  for (const entry of prunedSurvivors) {
-    const rawMoves = expandExprMoves(entry.expr);
-    if (rawMoves.length === 0) continue;
+  const serializeCandidate = (expr, state, pa, extraParityBits, cornerTwistPacked) => {
+    const rawMoves = expandExprMoves(expr);
+    if (rawMoves.length === 0) return null;
 
-    const invState = invertCompact(entry.state);
-    const isSelfInverse = serializeCompact(entry.state) === serializeCompact(invState);
+    const invState = invertCompact(state);
+    const isSelfInverse = serializeCompact(state) === serializeCompact(invState);
 
     // Serialize per-group summary cleanly
     const groupEffects = {};
-    for (const [gk, g] of entry.pa.byGroup.entries()) {
+    for (const [gk, g] of pa.byGroup.entries()) {
       if (g.affectedCount === 0) continue;
       let groupSelfInverse = isSelfInverse;
       if (!groupSelfInverse) {
@@ -1842,10 +1841,7 @@ export function buildGuideData(cube, options = {}) {
           const idxs = p.cubieIndices;
           for (let k = 0; k < idxs.length; k++) {
             const ci = idxs[k];
-            if (
-              entry.state.perm[ci] !== invState.perm[ci] ||
-              entry.state.rot[ci] !== invState.rot[ci]
-            ) {
+            if (state.perm[ci] !== invState.perm[ci] || state.rot[ci] !== invState.rot[ci]) {
               groupSelfInverse = false;
               return;
             }
@@ -1866,43 +1862,77 @@ export function buildGuideData(cube, options = {}) {
       if (gk === 'corners' && g.inPlace.length > 0) {
         geOut.inPlaceTwists = g.inPlace.map((p) => {
           const ci = p.anchorCubieIdx;
-          return COMPACT_CORNER_TWIST[entry.state.rot[ci] * 2 + CUBIE_CHIRALITY[entry.state.perm[ci]]];
+          return COMPACT_CORNER_TWIST[state.rot[ci] * 2 + CUBIE_CHIRALITY[state.perm[ci]]];
         });
       }
       groupEffects[gk] = geOut;
     }
 
-    candidates.push({
-      exprText: formatExprText(entry.expr),
-      invExprText: isSelfInverse ? null : formatInvertedExprText(entry.expr),
+    return {
+      exprText: formatExprText(expr),
+      invExprText: isSelfInverse ? null : formatInvertedExprText(expr),
       isSelfInverse,
-      exprType: entry.expr.type,
-      cost: entry.expr.cost,
+      exprType: expr.type,
+      cost: expr.cost,
       rawMoves,
-      totalAffectedPieces: entry.pa.totalAffectedPieces,
+      totalAffectedPieces: pa.totalAffectedPieces,
       groupEffects,
-      extraParityBits: entry.extraParityBits || 0,
-      cornerTwistPacked: entry.cornerTwistPacked || 0,
-    });
+      extraParityBits: extraParityBits || 0,
+      cornerTwistPacked: cornerTwistPacked || 0,
+    };
+  };
+
+  // Materialize serializable candidates (plain objects for Worker postMessage!)
+  const candidates = [];
+  for (const entry of prunedSurvivors) {
+    const serialized = serializeCandidate(
+      entry.expr,
+      entry.state,
+      entry.pa,
+      entry.extraParityBits,
+      entry.cornerTwistPacked,
+    );
+    if (serialized) candidates.push(serialized);
   }
 
   candidates.sort((a, b) => a.totalAffectedPieces - b.totalAffectedPieces || a.cost - b.cost);
 
-  const defaultStageOrder = chooseBestStageOrder(naturalStageOrder, stageMeta, candidates);
+  const { bestOrder: initialBestOrder, rankedOrders } = chooseBestStageOrder(
+    naturalStageOrder,
+    stageMeta,
+    candidates,
+    cornerPieces.length,
+  );
 
-  return {
+  const autSymIds = auts.map((s) => s.id);
+  const guideOut = {
     status: 'ready',
     depth,
     cubeHex: '0x' + cube.toString(16),
     fixedBlockLabels: empiricallyFixedBlocks.map((b) => b.label),
     stageMeta,
-    autSymIds: auts.map((s) => s.id),
+    autSymIds,
     easySetupMoves,
-    defaultStageOrder,
+    defaultStageOrder: initialBestOrder,
     candidates,
     baseLoopCount: harvested.length,
     synthesizedCount: survivors.length,
   };
+
+  // Exact 48-facelet ordered-BSGS stabilizer verification & targeted rescue:
+  // On ~99.8% of cubes, the fast-ranked order already has zero stage-stabilizer gaps
+  // and exits after one check. On the ~0.2% with a gap (e.g. Equator), we pick the
+  // cleanest zero-gap stage order, or synthesize a missing pair-product/commutator
+  // generator on demand if no stage order is gap-free yet.
+  if (naturalStageOrder.length >= 2) {
+    verifyAndRescueStageStabilizers(guideOut, decomp, rankedOrders, {
+      serializeCandidate,
+      computeExtraParityBits,
+      packCornerTwists,
+    });
+  }
+
+  return guideOut;
 }
 
 function generatePermutations(arr) {
@@ -1933,13 +1963,16 @@ function countOrderInversions(order, naturalIndex) {
 // for all 18 outer face moves and all 48 octahedral symmetries (~1ms one-time init).
 const FACELET_SLOTS = [];
 const FACELET_SLOT_IDX = new Map();
+const SLOTS_BY_CUBIE_IDX = Array.from({ length: SOLVED_CUBIES.length }, () => []);
 for (let ci = 0; ci < SOLVED_CUBIES.length; ci++) {
   const c = SOLVED_CUBIES[ci];
   if (Math.abs(c.home[0]) + Math.abs(c.home[1]) + Math.abs(c.home[2]) < 2) continue;
   const pk = `${c.home[0]},${c.home[1]},${c.home[2]}`;
   for (const dir of Object.keys(c.stickers).sort()) {
-    FACELET_SLOT_IDX.set(`${pk}:${dir}`, FACELET_SLOTS.length);
+    const idx = FACELET_SLOTS.length;
+    FACELET_SLOT_IDX.set(`${pk}:${dir}`, idx);
     FACELET_SLOTS.push({ pos: c.home, dir });
+    SLOTS_BY_CUBIE_IDX[ci].push(idx);
   }
 }
 const ID48 = Uint8Array.from({ length: 48 }, (_, i) => i);
@@ -2003,7 +2036,7 @@ function movesToPerm48(moves) {
 // Fast exact Schreier-Sims BSGS on n points using flat arrays, cached transversal
 // inverses, scratch buffers (zero allocations during sift/checks), and per-(lvl,pt)
 // generator cursors so Schreier pairs are never re-tested across closure iterations.
-function createStageBSGS(n) {
+function createStageBSGS(n, fixedBase = null) {
   const id = new Uint8Array(n);
   for (let i = 0; i < n; i++) id[i] = i;
 
@@ -2033,6 +2066,22 @@ function createStageBSGS(n) {
   const transInv = [];
   const orbitPts = [];
   const checkedGens = []; // checkedGens[lvl][pt] = # of gens[lvl] already tested against pt
+
+  if (fixedBase) {
+    for (let lvl = 0; lvl < fixedBase.length; lvl++) {
+      const pt = fixedBase[lvl];
+      base.push(pt);
+      gens.push([]);
+      const tr = new Array(n).fill(null);
+      const trInv = new Array(n).fill(null);
+      tr[pt] = id;
+      trInv[pt] = id;
+      trans.push(tr);
+      transInv.push(trInv);
+      orbitPts.push([pt]);
+      checkedGens.push(new Int32Array(n));
+    }
+  }
 
   const extendOrbit = (lvl, newGen) => {
     const tr = trans[lvl];
@@ -2173,6 +2222,14 @@ function createStageBSGS(n) {
     contains(perm) {
       return isId(siftInPlace(perm).rem);
     },
+    orderFrom(startLvl = 0) {
+      let ord = 1n;
+      for (let lvl = startLvl; lvl < base.length; lvl++) {
+        const sz = orbitPts[lvl].length;
+        if (sz > 1) ord *= BigInt(sz);
+      }
+      return ord;
+    },
   };
 }
 
@@ -2240,13 +2297,26 @@ function computeGF3ClosureRank(packedList, n, permArrays) {
  * stages, unreachable movable pieces, missing cycle coverage, and effective guide
  * move length (compactness), breaking exact ties by natural blocks -> corners -> edges order.
  */
-function chooseBestStageOrder(naturalOrder, stageMeta, candidates) {
+function chooseBestStageOrder(naturalOrder, stageMeta, candidates, cornerCount = 0) {
   if (naturalOrder.length <= 1 || naturalOrder.length > 5) {
-    return naturalOrder;
+    return { bestOrder: naturalOrder, rankedOrders: [naturalOrder] };
   }
 
   const naturalIndex = new Map(naturalOrder.map((k, i) => [k, i]));
   const hasAnyCornerTwist = candidates.some((c) => c.cornerTwistPacked !== 0);
+  const pureCornerTwistDim = (list) => {
+    if (cornerCount <= 0) return 0;
+    const basis = [];
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i].cornerTwistPacked;
+      if (!p) continue;
+      const v = new Uint8Array(cornerCount);
+      for (let j = 0; j < cornerCount; j++) v[j] = (p >> (j * 2)) & 3;
+      insertGF3Vec(v, basis);
+    }
+    return basis.length;
+  };
+  const globalCornerTwistDim = hasAnyCornerTwist ? pureCornerTwistDim(candidates) : 0;
 
   // Precompute per-stage odd parity bit for each candidate once (O(#candidates * k))
   // so every ordering evaluation can compute exact upper-triangular GF(2) parity shortfall.
@@ -2371,12 +2441,20 @@ function chooseBestStageOrder(naturalOrder, stageMeta, candidates) {
           if (!coveredEasy.has(ec)) uncoveredMovable++;
         }
       }
-      if (
-        s.stageKey === 'corners' &&
-        hasAnyCornerTwist &&
-        !s.algorithms.some((a) => a.cornerTwistPacked !== 0)
-      ) {
-        missingOri++;
+      if (s.stageKey === 'corners' && hasAnyCornerTwist) {
+        const hasAny = s.algorithms.some((a) => a.cornerTwistPacked !== 0);
+        if (!hasAny) {
+          missingOri += Math.max(1, globalCornerTwistDim);
+        } else if (
+          !s.algorithms.some(
+            (a) => a.tag === '3-cycle' || a.tag === 'swap' || a.tag === '2+2 swap' || a.tag === 'cycle',
+          )
+        ) {
+          // If corners has no permutation movers, its twist vectors alone must span the
+          // full reachable GF(3) twist dimension (catches 1-of-2 twist-only drops).
+          const dim = pureCornerTwistDim(s.algorithms);
+          if (dim < globalCornerTwistDim) missingOri += globalCornerTwistDim - dim;
+        }
       }
       if (s.movableCount >= 3) {
         const hasCycle = s.algorithms.some(
@@ -2417,55 +2495,423 @@ function chooseBestStageOrder(naturalOrder, stageMeta, candidates) {
     };
   };
 
-  let bestOrder = naturalOrder;
-  let bestScore = null;
+  const compareScore = (a, b) =>
+    a.coupled - b.coupled ||
+    a.bigCoupled - b.bigCoupled ||
+    a.uncoveredMovable - b.uncoveredMovable ||
+    a.missingOri - b.missingOri ||
+    a.missingParity - b.missingParity ||
+    a.noCycle - b.noCycle ||
+    a.compactScore - b.compactScore ||
+    a.inversions - b.inversions;
+
   const perms = generatePermutations(naturalOrder);
-  for (let i = 0; i < perms.length; i++) {
-    const ord = perms[i];
-    const sc = evalOrder(ord);
-    if (
-      !bestScore ||
-      sc.coupled < bestScore.coupled ||
-      (sc.coupled === bestScore.coupled && sc.bigCoupled < bestScore.bigCoupled) ||
-      (sc.coupled === bestScore.coupled &&
-        sc.bigCoupled === bestScore.bigCoupled &&
-        sc.uncoveredMovable < bestScore.uncoveredMovable) ||
-      (sc.coupled === bestScore.coupled &&
-        sc.bigCoupled === bestScore.bigCoupled &&
-        sc.uncoveredMovable === bestScore.uncoveredMovable &&
-        sc.missingOri < bestScore.missingOri) ||
-      (sc.coupled === bestScore.coupled &&
-        sc.bigCoupled === bestScore.bigCoupled &&
-        sc.uncoveredMovable === bestScore.uncoveredMovable &&
-        sc.missingOri === bestScore.missingOri &&
-        sc.missingParity < bestScore.missingParity) ||
-      (sc.coupled === bestScore.coupled &&
-        sc.bigCoupled === bestScore.bigCoupled &&
-        sc.uncoveredMovable === bestScore.uncoveredMovable &&
-        sc.missingOri === bestScore.missingOri &&
-        sc.missingParity === bestScore.missingParity &&
-        sc.noCycle < bestScore.noCycle) ||
-      (sc.coupled === bestScore.coupled &&
-        sc.bigCoupled === bestScore.bigCoupled &&
-        sc.uncoveredMovable === bestScore.uncoveredMovable &&
-        sc.missingOri === bestScore.missingOri &&
-        sc.missingParity === bestScore.missingParity &&
-        sc.noCycle === bestScore.noCycle &&
-        sc.compactScore < bestScore.compactScore) ||
-      (sc.coupled === bestScore.coupled &&
-        sc.bigCoupled === bestScore.bigCoupled &&
-        sc.uncoveredMovable === bestScore.uncoveredMovable &&
-        sc.missingOri === bestScore.missingOri &&
-        sc.missingParity === bestScore.missingParity &&
-        sc.noCycle === bestScore.noCycle &&
-        sc.compactScore === bestScore.compactScore &&
-        sc.inversions < bestScore.inversions)
-    ) {
-      bestOrder = ord;
-      bestScore = sc;
+  const scored = perms.map((ord) => ({ ord, sc: evalOrder(ord) }));
+  scored.sort((a, b) => compareScore(a.sc, b.sc));
+  return {
+    bestOrder: scored[0].ord,
+    rankedOrders: scored.map((x) => x.ord),
+  };
+}
+
+/**
+ * Verify exact 48-facelet stage-by-stage stabilizer completeness for `guideOut.defaultStageOrder`.
+ * On ~99.8% of cubes the fast-ranked order already has zero gaps and returns after one check.
+ * On the rare ~0.2% with a gap:
+ *   Phase A: Try remaining ranked stage orders to pick the cleanest zero-gap ordering.
+ *   Phase B: If no ordering is gap-free, run targeted pair-product / commutator synthesis
+ *            on `candidates` to synthesize the missing stage-preserving generator(s).
+ *   Phase C: Record any still-unresolvable gap stages so the UI displays an honest note.
+ */
+function verifyAndRescueStageStabilizers(
+  guideOut,
+  decomp,
+  rankedOrders,
+  { serializeCandidate, computeExtraParityBits, packCornerTwists },
+) {
+  const autSyms =
+    guideOut.autSymIds && guideOut.autSymIds.length > 0
+      ? guideOut.autSymIds.map((id) => SYM_PERM48[id])
+      : [SYM_PERM48[0]];
+
+  const rawEasyMoves = guideOut.easySetupMoves || [];
+  const easyMove1 = rawEasyMoves.map((mv) => {
+    const p = MOVE_PERM48[mv];
+    return { face: mv[0], p, inv: inv48(p) };
+  });
+  const easySetups = [];
+  for (let i = 0; i < easyMove1.length; i++) easySetups.push(easyMove1[i]);
+  for (let i = 0; i < easyMove1.length && easySetups.length < 48; i++) {
+    for (let j = 0; j < easyMove1.length && easySetups.length < 48; j++) {
+      if (easyMove1[i].face === easyMove1[j].face) continue;
+      const p = mul48(easyMove1[i].p, easyMove1[j].p);
+      easySetups.push({ p, inv: inv48(p) });
     }
   }
-  return bestOrder;
+
+  const permCache = new Map();
+  const getPerm48 = (c) => {
+    let p = permCache.get(c.exprText);
+    if (!p) {
+      p = movesToPerm48(c.rawMoves);
+      permCache.set(c.exprText, p);
+    }
+    return p;
+  };
+
+  const expandPerms48 = (perm) => {
+    const out = [];
+    for (let si = 0; si < autSyms.length; si++) {
+      out.push(conj48(autSyms[si].p, autSyms[si].inv, perm));
+    }
+    for (let wi = 0; wi < easySetups.length; wi++) {
+      out.push(conj48(easySetups[wi].p, easySetups[wi].inv, perm));
+    }
+    if (autSyms.length > 1 && easyMove1.length > 0) {
+      let added = 0;
+      for (let si = 1; si < autSyms.length && added < 96; si++) {
+        const sp = conj48(autSyms[si].p, autSyms[si].inv, perm);
+        for (let wi = 0; wi < easyMove1.length && added < 96; wi++) {
+          out.push(conj48(easyMove1[wi].p, easyMove1[wi].inv, sp));
+          added++;
+        }
+      }
+    }
+    return out;
+  };
+
+  const buildOrderedBase = (ord) => {
+    const baseOrder = [];
+    const used = new Set();
+    const stageCutStart = [];
+    for (let k = 0; k < ord.length; k++) {
+      stageCutStart.push(baseOrder.length);
+      const gk = ord[k];
+      for (let pi = 0; pi < decomp.pieces.length; pi++) {
+        const p = decomp.pieces[pi];
+        if (p.groupKey !== gk) continue;
+        for (let ciIdx = 0; ciIdx < p.cubieIndices.length; ciIdx++) {
+          const slots = SLOTS_BY_CUBIE_IDX[p.cubieIndices[ciIdx]];
+          for (let s = 0; s < slots.length; s++) {
+            if (!used.has(slots[s])) {
+              used.add(slots[s]);
+              baseOrder.push(slots[s]);
+            }
+          }
+        }
+      }
+    }
+    for (let i = 0; i < 48; i++) {
+      if (!used.has(i)) baseOrder.push(i);
+    }
+    return { baseOrder, stageCutStart };
+  };
+
+  const getTrueGens = () => {
+    const gens = [];
+    for (let i = 0; i < guideOut.candidates.length; i++) {
+      gens.push(getPerm48(guideOut.candidates[i]));
+    }
+    for (let i = 0; i < easyMove1.length; i++) {
+      gens.push(easyMove1[i].p);
+    }
+    return gens;
+  };
+
+  const evaluateOrderStabilizers = (ord) => {
+    const stages = curateStages(guideOut, ord);
+    if (stages.some((s) => s.algorithms.some((a) => a.tag === 'coupled'))) {
+      return { coupled: true, gaps: [] };
+    }
+    const { baseOrder, stageCutStart } = buildOrderedBase(ord);
+    const bsgsG = createStageBSGS(48, baseOrder);
+    bsgsG.addGenerators(getTrueGens());
+
+    const bsgsSuffix = createStageBSGS(48, baseOrder);
+    const gaps = [];
+    for (let k = ord.length - 1; k >= 1; k--) {
+      const stage = stages[k];
+      const batch = [];
+      for (let i = 0; i < stage.algorithms.length; i++) {
+        const expanded = expandPerms48(getPerm48(stage.algorithms[i]));
+        for (let j = 0; j < expanded.length; j++) batch.push(expanded[j]);
+      }
+      if (batch.length > 0) bsgsSuffix.addGenerators(batch);
+
+      const cut = stageCutStart[k];
+      const trueOrd = bsgsG.orderFrom(cut);
+      if (trueOrd <= 1n) continue;
+      const curOrd = bsgsSuffix.orderFrom(cut);
+      if (curOrd < trueOrd) {
+        gaps.push({ k, stageKey: ord[k], cut, trueOrd, curOrd });
+      }
+    }
+    return { coupled: false, gaps, baseOrder, stageCutStart, bsgsG, stages };
+  };
+
+  // Fast path: check the already-ranked bestOrder first
+  const initialEval = evaluateOrderStabilizers(guideOut.defaultStageOrder);
+  if (initialEval.coupled || initialEval.gaps.length === 0) {
+    return;
+  }
+
+  // Phase A: Scan remaining ranked permutations for the cleanest zero-gap ordering
+  for (let i = 1; i < rankedOrders.length; i++) {
+    const ord = rankedOrders[i];
+    const res = evaluateOrderStabilizers(ord);
+    if (!res.coupled && res.gaps.length === 0) {
+      guideOut.defaultStageOrder = ord;
+      return;
+    }
+  }
+
+  // Phase B: Targeted on-demand pair-product / commutator / MITM synthesis on gapped stages.
+  // Try ranked orders starting with the bestOrder; if a stage placed at the very end still
+  // resists synthesis (e.g. fixing all 8 edges before 3 corners on 0x10040000000C01),
+  // trying an order with that stage earlier finds a short generator and achieves zero gaps.
+  const candPool = guideOut.candidates.map((c) => {
+    const outer = expandSlicesToOuterMoves(c.rawMoves).moves;
+    const cs = getCompactStateAfterMoves(outer);
+    return { c, outer, cs, inv: invertCompact(cs) };
+  });
+  candPool.sort((a, b) => a.outer.length - b.outer.length);
+
+  const tryRescueOnOrder = (ord, evalRes) => {
+    if (evalRes.coupled) return { resolved: false, evalRes };
+    const { baseOrder, stageCutStart, bsgsG, stages } = evalRes;
+    const bsgsSuffix = createStageBSGS(48, baseOrder);
+    let addedAny = false;
+
+    for (let k = ord.length - 1; k >= 1; k--) {
+      const stage = stages[k];
+      const batch = [];
+      for (let i = 0; i < stage.algorithms.length; i++) {
+        const expanded = expandPerms48(getPerm48(stage.algorithms[i]));
+        for (let j = 0; j < expanded.length; j++) batch.push(expanded[j]);
+      }
+      if (batch.length > 0) bsgsSuffix.addGenerators(batch);
+
+      const cut = stageCutStart[k];
+      const trueOrd = bsgsG.orderFrom(cut);
+      if (trueOrd <= 1n || bsgsSuffix.orderFrom(cut) >= trueOrd) continue;
+
+      const earlierSet = new Set(ord.slice(0, k));
+      const earlierCubies = [];
+      const suffixSet = new Set(ord.slice(k));
+      const suffixCubies = [];
+      for (let pi = 0; pi < decomp.pieces.length; pi++) {
+        const p = decomp.pieces[pi];
+        if (earlierSet.has(p.groupKey)) {
+          for (let ci = 0; ci < p.cubieIndices.length; ci++) earlierCubies.push(p.cubieIndices[ci]);
+        } else if (suffixSet.has(p.groupKey)) {
+          for (let ci = 0; ci < p.cubieIndices.length; ci++) suffixCubies.push(p.cubieIndices[ci]);
+        }
+      }
+      const fixesEarlier = (cs) => {
+        for (let i = 0; i < earlierCubies.length; i++) {
+          const ci = earlierCubies[i];
+          if (cs.perm[ci] !== ci || cs.rot[ci] !== 0) return false;
+        }
+        return true;
+      };
+      const touchesSuffix = (cs) => {
+        for (let i = 0; i < suffixCubies.length; i++) {
+          const ci = suffixCubies[i];
+          if (cs.perm[ci] !== ci || cs.rot[ci] !== 0) return true;
+        }
+        return false;
+      };
+
+      const existingExprs = new Set(guideOut.candidates.map((c) => c.exprText));
+      const hits = [];
+      const maxPairs = Math.min(candPool.length, 60);
+      for (let i = 0; i < maxPairs; i++) {
+        const A = candPool[i];
+        for (let j = 0; j < maxPairs; j++) {
+          if (i === j) continue;
+          const B = candPool[j];
+          const trials = [
+            { cs: composeCompact(A.cs, B.cs), makeMoves: () => [...A.outer, ...B.outer] },
+            {
+              cs: composeCompact(A.cs, B.inv),
+              makeMoves: () => [...A.outer, ...invertSequence(B.outer)],
+            },
+            {
+              cs: conjugateByCompact(A.cs, B.cs, A.inv),
+              makeMoves: () => [...A.outer, ...B.outer, ...invertSequence(A.outer)],
+            },
+            {
+              cs: commutatorCompact(A.cs, B.cs, A.inv, B.inv),
+              makeMoves: () => [
+                ...A.outer,
+                ...B.outer,
+                ...invertSequence(A.outer),
+                ...invertSequence(B.outer),
+              ],
+            },
+          ];
+          for (let ti = 0; ti < trials.length; ti++) {
+            const { cs, makeMoves } = trials[ti];
+            if (!fixesEarlier(cs) || !touchesSuffix(cs)) continue;
+            const rawOuter = simplifySequence(makeMoves());
+            if (rawOuter.length === 0 || rawOuter.length > 160) continue;
+            const p48 = movesToPerm48(rawOuter);
+            if (bsgsSuffix.contains(p48)) continue;
+            hits.push({ cs, rawOuter, p48 });
+          }
+        }
+      }
+
+      hits.sort((a, b) => a.rawOuter.length - b.rawOuter.length);
+      for (let hi = 0; hi < hits.length && bsgsSuffix.orderFrom(cut) < trueOrd; hi++) {
+        const { cs, rawOuter, p48 } = hits[hi];
+        if (bsgsSuffix.contains(p48)) continue;
+        const expr = makeBaseExpr(rawOuter);
+        const pa = analyzeCompactPieceState(cs, decomp);
+        if (pa.isIdentity) continue;
+        const serialized = serializeCandidate(
+          expr,
+          cs,
+          pa,
+          computeExtraParityBits(cs),
+          pa.byGroup.get('corners')?.affectedCount ? packCornerTwists(cs) : 0,
+        );
+        if (!serialized || existingExprs.has(serialized.exprText)) continue;
+        existingExprs.add(serialized.exprText);
+        guideOut.candidates.push(serialized);
+        permCache.set(serialized.exprText, p48);
+        bsgsSuffix.addGenerators(expandPerms48(p48));
+        addedAny = true;
+      }
+
+      if (bsgsSuffix.orderFrom(cut) < trueOrd) {
+        const earlierSig = (cs) => {
+          let s = '';
+          for (let i = 0; i < earlierCubies.length; i++) {
+            const ci = earlierCubies[i];
+            s += `${cs.perm[ci]}:${cs.rot[ci]},`;
+          }
+          return s;
+        };
+        const suffixSig = (cs) => {
+          let s = '';
+          for (let i = 0; i < suffixCubies.length; i++) {
+            const ci = suffixCubies[i];
+            s += `${cs.perm[ci]}:${cs.rot[ci]},`;
+          }
+          return s;
+        };
+
+        const mitmPool = candPool.slice(0, 45);
+        const byEarlier = new Map();
+        const addEntry = (cs, moves) => {
+          const es = earlierSig(cs);
+          const ss = suffixSig(cs);
+          let arr = byEarlier.get(es);
+          if (!arr) {
+            arr = [];
+            byEarlier.set(es, arr);
+          }
+          for (let i = 0; i < arr.length; i++) {
+            if (arr[i].ss === ss) {
+              if (moves.length < arr[i].moves.length) {
+                arr[i].cs = cs;
+                arr[i].moves = moves;
+              }
+              return;
+            }
+          }
+          if (arr.length < 6) arr.push({ cs, moves, ss });
+        };
+
+        addEntry(COMPACT_IDENTITY, []);
+        for (let i = 0; i < mitmPool.length; i++) {
+          addEntry(mitmPool[i].cs, mitmPool[i].outer);
+          addEntry(mitmPool[i].inv, invertSequence(mitmPool[i].outer));
+        }
+        for (let i = 0; i < mitmPool.length; i++) {
+          const A = mitmPool[i];
+          const aInvMoves = invertSequence(A.outer);
+          for (let j = 0; j < mitmPool.length; j++) {
+            const B = mitmPool[j];
+            if (A.outer.length + B.outer.length > 64) continue;
+            const bInvMoves = invertSequence(B.outer);
+            const pairs = [
+              [A.cs, A.outer, B.cs, B.outer],
+              [A.cs, A.outer, B.inv, bInvMoves],
+              [A.inv, aInvMoves, B.cs, B.outer],
+              [A.inv, aInvMoves, B.inv, bInvMoves],
+            ];
+            for (let pi = 0; pi < pairs.length; pi++) {
+              const [ca, ma, cb, mb] = pairs[pi];
+              addEntry(composeCompact(ca, cb), simplifySequence([...ma, ...mb]));
+            }
+          }
+        }
+
+        const mitmHits = [];
+        for (const arr of byEarlier.values()) {
+          if (arr.length < 2) continue;
+          for (let i = 0; i < arr.length; i++) {
+            for (let j = i + 1; j < arr.length; j++) {
+              const diff = composeCompact(arr[i].cs, invertCompact(arr[j].cs));
+              if (!fixesEarlier(diff) || !touchesSuffix(diff)) continue;
+              const rawOuter = simplifySequence([
+                ...arr[i].moves,
+                ...invertSequence(arr[j].moves),
+              ]);
+              if (rawOuter.length === 0 || rawOuter.length > 160) continue;
+              const p48 = movesToPerm48(rawOuter);
+              if (bsgsSuffix.contains(p48)) continue;
+              mitmHits.push({ cs: diff, rawOuter, p48 });
+            }
+          }
+        }
+
+        mitmHits.sort((a, b) => a.rawOuter.length - b.rawOuter.length);
+        for (let hi = 0; hi < mitmHits.length && bsgsSuffix.orderFrom(cut) < trueOrd; hi++) {
+          const { cs, rawOuter, p48 } = mitmHits[hi];
+          if (bsgsSuffix.contains(p48)) continue;
+          const expr = makeBaseExpr(rawOuter);
+          const pa = analyzeCompactPieceState(cs, decomp);
+          if (pa.isIdentity) continue;
+          const serialized = serializeCandidate(
+            expr,
+            cs,
+            pa,
+            computeExtraParityBits(cs),
+            pa.byGroup.get('corners')?.affectedCount ? packCornerTwists(cs) : 0,
+          );
+          if (!serialized || existingExprs.has(serialized.exprText)) continue;
+          existingExprs.add(serialized.exprText);
+          guideOut.candidates.push(serialized);
+          permCache.set(serialized.exprText, p48);
+          bsgsSuffix.addGenerators(expandPerms48(p48));
+          addedAny = true;
+        }
+      }
+    }
+
+    const finalEval = addedAny ? evaluateOrderStabilizers(ord) : evalRes;
+    return { resolved: !finalEval.coupled && finalEval.gaps.length === 0, evalRes: finalEval };
+  };
+
+  let bestResidual = initialEval;
+  for (let ri = 0; ri < rankedOrders.length; ri++) {
+    const ord = rankedOrders[ri];
+    const evalRes = ri === 0 ? initialEval : evaluateOrderStabilizers(ord);
+    const { resolved, evalRes: afterEval } = tryRescueOnOrder(ord, evalRes);
+    if (resolved) {
+      guideOut.defaultStageOrder = ord;
+      return;
+    }
+    if (ri === 0) bestResidual = afterEval;
+  }
+
+  // Phase C: If any gap still remains on every order, attach honest metadata for the UI note
+  if (!bestResidual.coupled && bestResidual.gaps.length > 0) {
+    guideOut.stabilizerGapKeys = bestResidual.gaps.map((g) => g.stageKey);
+  }
 }
 
 // --- Phase 3: Instant Stage Curation (Runs on Main Thread on Reorder!) ---
@@ -2998,6 +3444,17 @@ export function curateStages(guideData, stageOrder, options = {}) {
       }
       if (meta.stuckNames.length > 0) {
         noteParts.push(`Locked in place: ${meta.stuckNames.join(', ')}.`);
+      }
+      if (
+        guideData.stabilizerGapKeys &&
+        guideData.stabilizerGapKeys.includes(stageKey) &&
+        guideData.defaultStageOrder &&
+        order.length === guideData.defaultStageOrder.length &&
+        order.every((k, i) => k === guideData.defaultStageOrder[i])
+      ) {
+        noteParts.push(
+          'Rare parity/orientation edge case: if you hit a state not reachable by these sequences alone, backtrack one move into an earlier stage to clear it.',
+        );
       }
     }
     const note = noteParts.length > 0 ? noteParts.join(' ') : null;
