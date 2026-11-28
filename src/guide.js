@@ -17,6 +17,7 @@ import {
   BLOCKERS,
   CANONICAL_FORBIDDEN_AFTER,
   FACES,
+  OPPOSITE_FACE,
   SLICE_FACES,
   applyQuarterTurn,
   expandSlicesToOuterMoves,
@@ -437,17 +438,33 @@ function analyzeCompactPieceState(state, decomp) {
 // --- Structured Expression Helpers ---
 
 function factorConjugate(moves) {
-  let k = 0;
-  while (
-    2 * (k + 1) < moves.length &&
-    moves[k] === oppositeTurn(moves[moves.length - 1 - k])
-  ) {
-    k++;
+  let l = 0;
+  let r = moves.length - 1;
+  const setup = [];
+  while (l + 1 < r) {
+    if (moves[l] === oppositeTurn(moves[r])) {
+      setup.push(moves[l]);
+      l++;
+      r--;
+    } else if (
+      l + 3 < r &&
+      OPPOSITE_FACE[moves[l][0]] === moves[l + 1][0] &&
+      moves[l] === oppositeTurn(moves[r - 1]) &&
+      moves[l + 1] === oppositeTurn(moves[r])
+    ) {
+      // Opposite faces commute on every bandaged cube (disjoint blocker masks),
+      // so e.g. U D ... U' D' factors identically as [U D : ...].
+      setup.push(moves[l], moves[l + 1]);
+      l += 2;
+      r -= 2;
+    } else {
+      break;
+    }
   }
-  if (k < 3) return null;
+  if (setup.length < 3 || r < l) return null;
   return {
-    setup: moves.slice(0, k),
-    core: moves.slice(k, moves.length - k),
+    setup,
+    core: moves.slice(l, r + 1),
   };
 }
 
@@ -457,10 +474,11 @@ function makeBaseExpr(moves) {
   if (factored) {
     const setupText = factored.setup.join(' ');
     const coreText = factored.core.join(' ');
+    const canonicalMoves = [...factored.setup, ...factored.core, ...invertSequence(factored.setup)];
     return {
       type: 'base',
-      moves: simplified,
-      estMoves: simplified.length,
+      moves: canonicalMoves,
+      estMoves: canonicalMoves.length,
       text: `[${setupText} : ${coreText}]`,
       cost: 10 + factored.setup.length * 1.5 + factored.core.length * 1.0,
     };
@@ -476,13 +494,21 @@ function makeBaseExpr(moves) {
 
 function makePowerExpr(inner, k) {
   const estMoves = inner.estMoves * k;
+  const rawCost = inner.cost + 2 + k * 1.2 + estMoves * 0.3;
+  // A repeated flat trigger (e.g. (E2 B2) × 2 or (U B' U' B) × 3, whether from a
+  // base loop or a flattened base·base product) should never cost more than an
+  // unstructured flat sequence of the same move count.
+  const isFlatBase =
+    inner.type === 'base' ||
+    (inner.type === 'product' && inner.a.type === 'base' && inner.b.type === 'base');
+  const cost = isFlatBase ? Math.min(10 + estMoves, rawCost) : rawCost;
   return {
     type: 'power',
     inner,
     k,
     estMoves,
     text: null,
-    cost: inner.cost + 8 + k * 1.4 + estMoves * 0.25,
+    cost,
   };
 }
 
@@ -496,11 +522,48 @@ function makeCommExpr(a, b, invertB = false) {
     invertB,
     estMoves,
     text: null,
-    cost: (isNested ? 44 : 20) + (a.cost + b.cost) * 0.55 + estMoves * 0.14,
+    cost: (isNested ? 32 : 20) + (a.cost + b.cost) * 0.55 + estMoves * 0.14,
   };
 }
 
-function makeProductExpr(a, b, invertB = false) {
+function fastSeamCancelledLen(aMoves, bMoves) {
+  let i = aMoves.length - 1;
+  let j = 0;
+  let len = aMoves.length + bMoves.length;
+  while (i >= 0 && j < bMoves.length && aMoves[i][0] === bMoves[j][0]) {
+    if (aMoves[i] === oppositeTurn(bMoves[j])) {
+      len -= 2;
+      i--;
+      j++;
+    } else {
+      // Same face merges into 1 turn (no further cascading possible at this seam)
+      len -= 1;
+      break;
+    }
+  }
+  return len;
+}
+
+function makeProductExpr(a, b, invertB = false, bInvMoves = null) {
+  if (a.type === 'base' && b.type === 'base') {
+    const bMoves = invertB ? (bInvMoves || invertSequence(b.moves)) : b.moves;
+    const estMoves = fastSeamCancelledLen(a.moves, bMoves);
+    const hasBrackets =
+      (a.text !== null && a.text.includes('[')) ||
+      (b.text !== null && b.text.includes('['));
+    const cost = hasBrackets
+      ? Math.min(10 + estMoves, a.cost - 10 + (b.cost - 10) + 11.5)
+      : 10 + estMoves;
+    return {
+      type: 'product',
+      a,
+      b,
+      invertB,
+      estMoves,
+      text: null,
+      cost,
+    };
+  }
   const estMoves = a.estMoves + b.estMoves;
   return {
     type: 'product',
@@ -530,7 +593,7 @@ function formatExprText(expr) {
       !bText.includes('[')
     ) {
       const bMoves = expr.invertB ? invertSequence(expr.b.moves) : expr.b.moves;
-      expr.text = simplifySequence([...expr.a.moves, ...bMoves]).join(' ');
+      expr.text = makeBaseExpr([...expr.a.moves, ...bMoves]).text;
     } else {
       expr.text = `${aText} ${bText}`;
     }
@@ -564,7 +627,7 @@ function formatInvertedExprText(expr) {
     ) {
       const bMoves = expr.invertB ? expr.b.moves : invertSequence(expr.b.moves);
       const aMoves = invertSequence(expr.a.moves);
-      return foldOuterPairsToSlices(simplifySequence([...bMoves, ...aMoves])).join(' ');
+      return makeBaseExpr([...bMoves, ...aMoves]).text;
     }
     return `${first} ${second}`;
   }
@@ -1006,11 +1069,11 @@ export function buildGuideData(inputCube, options = {}) {
     expr: makeBaseExpr(h.moves),
   }));
 
-  // 1c. Enrich small-N pools with short 3-move conjugates X·Y·X' of short base loops
-  // (e.g. R U R', L U2 L' on Rubik's, Fuse, Clock, C-Block where BFS cycle basis
-  // only contains 1-move turns) so commutators like [L U L', F] are found natively.
+  // 1c. Enrich basePool with short 3-move conjugates X·Y·X' of 1-move shape-preserving
+  // turns (e.g. R U R', L U2 L'). Because 1-move shape-preserving turns return straight
+  // to home shape, BFS never chains them into X·Y·X' even on medium/large-N puzzles.
   const baseStateKeys = new Set(basePool.map((b) => serializeCompact(b.state)));
-  if (selected.length < 45) {
+  {
     const shortOuter = basePool
       .filter((b) => b.moves.length <= 2 && !b.moves.some(isSliceMove))
       .slice(0, 18);
@@ -1162,6 +1225,7 @@ export function buildGuideData(inputCube, options = {}) {
   // 2c. Products (A)(B) & (A)(B') & their canceling powers.
   // Also pair the shortest base loops (top 40) against the entire basePool so
   // short-loop + medium-loop parity/cycle cancellations are never missed.
+  const baseInvMoves = basePool.map((e) => invertSequence(e.expr.moves));
   const shortProdLimit = Math.min(basePool.length, isDeep ? 40 : 18);
   for (let i = 0; i < Math.min(basePool.length, budget.prodLimit); i++) {
     const a = basePool[i];
@@ -1173,7 +1237,7 @@ export function buildGuideData(inputCube, options = {}) {
 
       if (i < shortProdLimit || (i < budget.prodInvLimit && j < budget.prodInvLimit)) {
         const pInvState = composeCompact(a.state, b.invState);
-        considerWithPowers(makeProductExpr(a.expr, b.expr, true), pInvState, 24);
+        considerWithPowers(makeProductExpr(a.expr, b.expr, true, baseInvMoves[j]), pInvState, 24);
       }
     }
   }
@@ -1739,7 +1803,7 @@ export function buildGuideData(inputCube, options = {}) {
 
     let keep = false;
     const c = sigCounts.get(sig) || 0;
-    if (c < 2) {
+    if (c < 10) {
       sigCounts.set(sig, c + 1);
       keep = true;
     }
@@ -1878,12 +1942,33 @@ export function buildGuideData(inputCube, options = {}) {
       groupEffects[gk] = geOut;
     }
 
+    const exprText = formatExprText(expr);
+    // Credit actual seam cancellations and slice folds on synthesized expressions so e.g.
+    // a 40m cancelled commutator isn't tied with a 56m uncancelled one of the same estMoves,
+    // and plain flattened base·base products score identically to base sequences.
+    let finalCost = expr.cost;
+    const isFlattenedBaseProd =
+      expr.type === 'product' &&
+      expr.a.type === 'base' &&
+      expr.b.type === 'base' &&
+      !(expr.a.text && expr.a.text.includes('[')) &&
+      !(expr.b.text && expr.b.text.includes('['));
+    if (isFlattenedBaseProd) {
+      finalCost = makeBaseExpr(rawMoves).cost;
+    } else if (expr.type !== 'base' && rawMoves.length < expr.estMoves) {
+      const rate = expr.type === 'power' ? 0.3 : 0.14;
+      finalCost = Math.max(
+        10 + rawMoves.length * 0.5,
+        expr.cost - (expr.estMoves - rawMoves.length) * rate,
+      );
+    }
+
     return {
-      exprText: formatExprText(expr),
+      exprText,
       invExprText: isSelfInverse ? null : formatInvertedExprText(expr),
       isSelfInverse,
       exprType: expr.type,
-      cost: expr.cost,
+      cost: finalCost,
       rawMoves,
       totalAffectedPieces: pa.totalAffectedPieces,
       groupEffects,
@@ -3155,8 +3240,25 @@ export function curateStages(guideData, stageOrder, options = {}) {
         }
       }
     }
+    // When a 3-cycle is already picked, don't unconditionally lock in a very long (>= 36m)
+    // 2-swap if a short odd-parity alg (<= 12m, e.g. 1-move U on Facing Quads) is available;
+    // let the GF(2) parity pass choose the cleanest parity fix instead.
+    const best2Swap = primaryPool.find(
+      (c) => !pickedExprs.has(c.exprText) && classifyStageRole(c.groupEffects[stageKey]) === '2-swap',
+    );
+    const deferLong2Swap =
+      has3Cycle &&
+      best2Swap &&
+      best2Swap.rawMoves.length >= 36 &&
+      primaryPool.some((c) => {
+        if (c.rawMoves.length > 12) return false;
+        const ge = c.groupEffects[stageKey];
+        let odd = 0;
+        for (let ci = 0; ci < ge.cycles.length; ci++) odd ^= (ge.cycles[ci].length - 1) & 1;
+        return odd === 1;
+      });
     const hasSwap =
-      addBest(primaryPool, '2-swap', 'swap') ||
+      (!deferLong2Swap && addBest(primaryPool, '2-swap', 'swap')) ||
       addBest(primaryPool, 'double-swap', '2+2 swap');
 
     if (!has3Cycle && !hasSwap) {
@@ -3573,9 +3675,18 @@ export function curateStages(guideData, stageOrder, options = {}) {
         if (reduceGF2(pv, curatedSuffixBasis) === 0) continue;
 
         const role = classifyStageRole(c.groupEffects[stageKey]);
-        const roleBonus = role === '2-swap' ? -60 : 0;
-        const score = c.groupEffects[stageKey].affectedCount * 40 + c.cost + roleBonus;
-        if (score < bestParityScore) {
+        const roleBonus = role === '2-swap' ? -20 : 0;
+        const score =
+          c.groupEffects[stageKey].affectedCount * 20 +
+          c.cost +
+          c.rawMoves.length * 0.5 +
+          roleBonus;
+        if (
+          score < bestParityScore ||
+          (score === bestParityScore &&
+            bestParityCand &&
+            c.rawMoves.length < bestParityCand.rawMoves.length)
+        ) {
           bestParityScore = score;
           bestParityCand = c;
         }
@@ -3656,7 +3767,10 @@ export function curateStages(guideData, stageOrder, options = {}) {
       const laterKeys = order.slice(cornerStageIdx + 1);
       const isPureCand = (c) => laterKeys.every((lk) => !c.groupEffects[lk]);
       const cornerScore = (c) =>
-        c.groupEffects.corners.affectedCount * 100 + c.cost + (isPureCand(c) ? 0 : 8);
+        c.groupEffects.corners.affectedCount * 100 +
+        c.cost +
+        c.rawMoves.length * 0.5 +
+        (isPureCand(c) ? 0 : 8);
 
       const validCorners = candidates
         .filter((c) => {
@@ -3666,7 +3780,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
           }
           return laterKeys.length === 0 ? isPureCand(c) : true;
         })
-        .sort((a, b) => cornerScore(a) - cornerScore(b));
+        .sort((a, b) => cornerScore(a) - cornerScore(b) || a.rawMoves.length - b.rawMoves.length);
 
       const pureTwists = validCorners.filter(
         (c) => c.groupEffects.corners.cycles.length === 0 && c.cornerTwistPacked,
@@ -3821,7 +3935,10 @@ export function curateStages(guideData, stageOrder, options = {}) {
       const laterKeys = order.slice(k + 1);
       const isPureCand = (c) => laterKeys.every((lk) => !c.groupEffects[lk]);
       const stageScore = (c) =>
-        c.groupEffects[stageKey].affectedCount * 100 + c.cost + (isPureCand(c) ? 0 : 8);
+        c.groupEffects[stageKey].affectedCount * 100 +
+        c.cost +
+        c.rawMoves.length * 0.5 +
+        (isPureCand(c) ? 0 : 8);
 
       // Batch-register all already-curated algorithms at stage `k` into the suffix BSGS
       const stageBatch = [];
@@ -3841,7 +3958,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
           }
           return true;
         })
-        .sort((a, b) => stageScore(a) - stageScore(b));
+        .sort((a, b) => stageScore(a) - stageScore(b) || a.rawMoves.length - b.rawMoves.length);
 
       const oriTag =
         meta.kind === 'corner' ? 'twist' : meta.kind === 'edge' ? 'flip' : 'orient';

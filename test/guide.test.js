@@ -505,10 +505,17 @@ test('chooseBestStageOrder evaluates all permutations for guide compactness (Lio
     gPlate.defaultStageOrder.indexOf('corners') < gPlate.defaultStageOrder.indexOf('edges'),
     `Plate should keep corners before edges, got ${gPlate.defaultStageOrder.join(' -> ')}`,
   );
-  // Equator should choose edges before 3x1x1 blocks so stage-by-stage stabilizers are 100% exact
+  // Equator should achieve zero stabilizer gaps with concise algorithms (<= 16m max)
   const gEq = buildGuideData(0x300c0000000c03n);
-  assert.deepEqual(gEq.defaultStageOrder, ['edges', 'block:3×1×1:2C1E0M']);
-  // 0x20180180C00806 should achieve zero stabilizer gaps with concise algorithms (<= 30m)
+  assert.equal(gEq.stabilizerGapKeys, undefined, 'Equator should have zero stabilizer gaps');
+  const eqStages = curateStages(gEq, gEq.defaultStageOrder);
+  const eqMaxRaw = Math.max(...eqStages.flatMap((s) => s.algorithms.map((a) => a.rawMoves.length)));
+  assert.ok(eqMaxRaw <= 16, `Equator should have concise algorithms (<= 16m), got ${eqMaxRaw}m`);
+  // Repeated short triggers and flattened base*base products should never be outscored by longer algs
+  const eqEdges = eqStages.find((s) => s.stageKey === 'edges');
+  const eqDswap = eqEdges.algorithms.find((a) => a.tag === '2+2 swap');
+  assert.ok(eqDswap && eqDswap.rawMoves.length <= 4, `Equator edge 2+2 swap should be <= 4m, got ${eqDswap?.rawMoves.length}m`);
+  // 0x20180180C00806 should achieve zero stabilizer gaps with concise algorithms (<= 35m)
   const gMitm = buildGuideData(0x20180180c00806n);
   assert.equal(gMitm.stabilizerGapKeys, undefined, '0x20180180C00806 should have zero stabilizer gaps');
   const mitmStages = curateStages(gMitm, gMitm.defaultStageOrder);
