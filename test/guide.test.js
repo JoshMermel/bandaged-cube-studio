@@ -349,13 +349,15 @@ test('disjoint piece orbits, bridging, and GF(2) parity are covered on Cross Riv
     `Split Road Stripe blocks should cover the separate {DBR+DB, UFR+UF} orbit, got [${[...srsTouched].join(', ')}]`,
   );
 
-  // Big Block (0xB5ADB5AD): includes an odd-parity corner mover so 50% of scrambles aren't blocked
+  // Big Block (0xB5ADB5AD): Stage 1 includes an odd-parity mover so 50% of scrambles aren't blocked
   const gBB = buildGuideData(0xb5adb5adn);
   const sBB = curateStages(gBB, gBB.defaultStageOrder);
-  const bbCorners = sBB.find((s) => s.stageKey === 'corners');
+  const bbFirst = sBB[0];
   assert.ok(
-    bbCorners.algorithms.some((a) => a.groupEffects.corners.cycles.reduce((p, c) => p ^ ((c.length - 1) & 1), 0) === 1),
-    'Big Block should include an odd-parity algorithm',
+    bbFirst.algorithms.some(
+      (a) => a.groupEffects[bbFirst.stageKey].cycles.reduce((p, c) => p ^ ((c.length - 1) & 1), 0) === 1,
+    ),
+    'Big Block Stage 1 should include an odd-parity algorithm',
   );
 
   // Lioh (0x10000000000461): orders 2x1x1 blocks before 3x1x1 so all 3 2x1x1 blocks are reachable
@@ -371,14 +373,14 @@ test('disjoint piece orbits, bridging, and GF(2) parity are covered on Cross Riv
   // 2 Edges (0x30000000000003) & Equator (0x300C0000000C03): 3x1x1 bar-roll GF(2) parity bit
   const g2E = buildGuideData(0x30000000000003n);
   const s2E = curateStages(g2E, g2E.defaultStageOrder);
-  const s2ECorners = s2E.find((s) => s.stageKey === 'corners');
+  const s2EPostBlock = s2E.find((s) => !s.stageKey.startsWith('block:'));
   assert.ok(
-    s2ECorners.algorithms.some(
+    s2EPostBlock.algorithms.some(
       (a) =>
         a.extraParityBits === 0 &&
-        a.groupEffects.corners.cycles.reduce((p, c) => p ^ ((c.length - 1) & 1), 0) === 1,
+        a.groupEffects[s2EPostBlock.stageKey].cycles.reduce((p, c) => p ^ ((c.length - 1) & 1), 0) === 1,
     ),
-    '2 Edges should include an unrolled odd-parity corner swap (decoupled from bar roll)',
+    '2 Edges should include an unrolled odd-parity swap (decoupled from bar roll)',
   );
 
   const gEq = buildGuideData(0x300c0000000c03n);
@@ -482,4 +484,17 @@ test('0x30500000140000 ranks shorter 36m corner twist first, avoids duplicate mo
   const cyc3 = edges.algorithms.find((a) => a.tag === '3-cycle');
   assert.equal(cyc3.isSelfInverse, false, '3-cycle should not be self-inverse');
   assert.notEqual(cyc3.invHeadline, cyc3.headline, '3-cycle invHeadline should reverse arrows');
+});
+
+test('chooseBestStageOrder evaluates all permutations for guide compactness (Lioh flips edges before corners, Plate keeps corners before edges)', () => {
+  const gLioh = buildGuideData(0x10000000000461n);
+  assert.ok(
+    gLioh.defaultStageOrder.indexOf('edges') < gLioh.defaultStageOrder.indexOf('corners'),
+    `Lioh should place edges before corners for a much shorter guide, got ${gLioh.defaultStageOrder.join(' -> ')}`,
+  );
+  const gPlate = buildGuideData(0x5adn);
+  assert.ok(
+    gPlate.defaultStageOrder.indexOf('corners') < gPlate.defaultStageOrder.indexOf('edges'),
+    `Plate should keep corners before edges, got ${gPlate.defaultStageOrder.join(' -> ')}`,
+  );
 });

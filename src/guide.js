@@ -2235,8 +2235,10 @@ function computeGF3ClosureRank(packedList, n, permArrays) {
 }
 
 /**
- * Pick the stage order minimizing coupled stages (and missing cycle coverage),
- * breaking ties in favor of the natural blocks -> corners -> edges order.
+ * Evaluate all permutations of active stages (up to 5! = 120; at most 4! = 24 on
+ * all canonical 3x3x3 bandaged cubes) to pick the stage order minimizing coupled
+ * stages, unreachable movable pieces, missing cycle coverage, and effective guide
+ * move length (compactness), breaking exact ties by natural blocks -> corners -> edges order.
  */
 function chooseBestStageOrder(naturalOrder, stageMeta, candidates) {
   if (naturalOrder.length <= 1 || naturalOrder.length > 5) {
@@ -2244,6 +2246,7 @@ function chooseBestStageOrder(naturalOrder, stageMeta, candidates) {
   }
 
   const naturalIndex = new Map(naturalOrder.map((k, i) => [k, i]));
+  const hasAnyCornerTwist = candidates.some((c) => c.cornerTwistPacked !== 0);
   const evalOrder = (ord) => {
     const stages = curateStages(
       { status: 'ready', stageMeta, candidates, defaultStageOrder: ord },
@@ -2253,7 +2256,12 @@ function chooseBestStageOrder(naturalOrder, stageMeta, candidates) {
     let coupled = 0;
     let bigCoupled = 0;
     let uncoveredMovable = 0;
+    let missingOri = 0;
     let noCycle = 0;
+    let totalAlgs = 0;
+    let effTotalRaw = 0;
+    let effMaxRaw = 0;
+
     for (let i = 0; i < stages.length; i++) {
       const s = stages[i];
       const isCoupled = s.algorithms.some((a) => a.tag === 'coupled');
@@ -2284,34 +2292,59 @@ function chooseBestStageOrder(naturalOrder, stageMeta, candidates) {
           if (!coveredEasy.has(ec)) uncoveredMovable++;
         }
       }
+      if (
+        s.stageKey === 'corners' &&
+        hasAnyCornerTwist &&
+        !s.algorithms.some((a) => a.cornerTwistPacked !== 0)
+      ) {
+        missingOri++;
+      }
       if (s.movableCount >= 3) {
         const hasCycle = s.algorithms.some(
           (a) => a.tag === '3-cycle' || a.tag === 'swap' || a.tag === '2+2 swap',
         );
         if (!hasCycle) noCycle++;
       }
+
+      // Measure effective guide compactness: when a stage displays both a long 2-piece
+      // flip/twist and a short multi-piece shortcut, count the shorter orientation alg
+      // so optional long pure orientation algs don't penalize an otherwise compact order.
+      let minOri = Infinity;
+      for (let ai = 0; ai < s.algorithms.length; ai++) {
+        const a = s.algorithms[ai];
+        const len = a.rawMoves.length;
+        totalAlgs++;
+        if (a.tag === 'flip' || a.tag === 'twist') {
+          if (len < minOri) minOri = len;
+        } else {
+          effTotalRaw += len;
+          if (len > effMaxRaw) effMaxRaw = len;
+        }
+      }
+      if (minOri !== Infinity) {
+        effTotalRaw += minOri;
+        if (minOri > effMaxRaw) effMaxRaw = minOri;
+      }
     }
     return {
       coupled,
       bigCoupled,
       uncoveredMovable,
+      missingOri,
       noCycle,
+      compactScore: effTotalRaw + effMaxRaw * 1.5 + totalAlgs * 4,
       inversions: countOrderInversions(ord, naturalIndex),
     };
   };
 
-  const baseScore = evalOrder(naturalOrder);
-  if (baseScore.coupled === 0 && baseScore.uncoveredMovable === 0 && baseScore.noCycle === 0) {
-    return naturalOrder;
-  }
-
   let bestOrder = naturalOrder;
-  let bestScore = baseScore;
+  let bestScore = null;
   const perms = generatePermutations(naturalOrder);
   for (let i = 0; i < perms.length; i++) {
     const ord = perms[i];
     const sc = evalOrder(ord);
     if (
+      !bestScore ||
       sc.coupled < bestScore.coupled ||
       (sc.coupled === bestScore.coupled && sc.bigCoupled < bestScore.bigCoupled) ||
       (sc.coupled === bestScore.coupled &&
@@ -2320,11 +2353,24 @@ function chooseBestStageOrder(naturalOrder, stageMeta, candidates) {
       (sc.coupled === bestScore.coupled &&
         sc.bigCoupled === bestScore.bigCoupled &&
         sc.uncoveredMovable === bestScore.uncoveredMovable &&
+        sc.missingOri < bestScore.missingOri) ||
+      (sc.coupled === bestScore.coupled &&
+        sc.bigCoupled === bestScore.bigCoupled &&
+        sc.uncoveredMovable === bestScore.uncoveredMovable &&
+        sc.missingOri === bestScore.missingOri &&
         sc.noCycle < bestScore.noCycle) ||
       (sc.coupled === bestScore.coupled &&
         sc.bigCoupled === bestScore.bigCoupled &&
         sc.uncoveredMovable === bestScore.uncoveredMovable &&
+        sc.missingOri === bestScore.missingOri &&
         sc.noCycle === bestScore.noCycle &&
+        sc.compactScore < bestScore.compactScore) ||
+      (sc.coupled === bestScore.coupled &&
+        sc.bigCoupled === bestScore.bigCoupled &&
+        sc.uncoveredMovable === bestScore.uncoveredMovable &&
+        sc.missingOri === bestScore.missingOri &&
+        sc.noCycle === bestScore.noCycle &&
+        sc.compactScore === bestScore.compactScore &&
         sc.inversions < bestScore.inversions)
     ) {
       bestOrder = ord;
