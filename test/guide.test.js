@@ -520,3 +520,24 @@ test('chooseBestStageOrder evaluates all permutations for guide compactness (Lio
     `0x20180180C00806 should have concise rescued algorithms (<= 35m), got max ${mitmMaxRaw}m`,
   );
 });
+
+test('buildGuideData silently canonicalizes non-canonical inputs with implied bonds', () => {
+  // 0x168080200 has 6 dynamic implied bonds; closing them unlocks 6-fold symmetry
+  const rawCube = 0x168080200n;
+  const g = buildGuideData(rawCube);
+  assert.equal(g.status, 'ready');
+  assert.equal(g.cubeHex, '0x1681b0b40');
+  assert.equal(g.autSymIds.length, 6);
+
+  // Every synthesized algorithm must remain 100% legal and shape-preserving on the ORIGINAL input mask!
+  const stages = curateStages(g, g.defaultStageOrder);
+  for (const s of stages) {
+    for (const a of s.algorithms) {
+      assert.equal(
+        applySequence(rawCube, a.rawMoves),
+        rawCube,
+        `alg ${a.exprText} must preserve original non-canonical input shape`,
+      );
+    }
+  }
+});

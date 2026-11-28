@@ -54,6 +54,7 @@ import {
   BOND_POSITIONS,
   CUBE_SYMMETRIES,
   bondBetweenCubies,
+  closeImpliedBonds,
   getShapeAutomorphisms,
 } from './symmetry.js';
 
@@ -461,7 +462,7 @@ function makeBaseExpr(moves) {
       moves: simplified,
       estMoves: simplified.length,
       text: `[${setupText} : ${coreText}]`,
-      cost: 10 + factored.setup.length * 0.75 + factored.core.length * 1.0,
+      cost: 10 + factored.setup.length * 1.5 + factored.core.length * 1.0,
     };
   }
   return {
@@ -724,7 +725,8 @@ function harvestBaseLoops(cube, decomp, { bfsMaxNodes, bfsTargetLoops, randomTri
     // Stop early only once we've explored deeply enough AND either covered all
     // piece groups or reached the node cap with loops already found.
     const allGroupsSeen = seenGroups.size >= totalPieceGroups;
-    if (depth >= 6 && byStateKey.size >= bfsTargetLoops && allGroupsSeen) {
+    const minBfsDepth = bfsTargetLoops >= 1000 ? 9 : 6;
+    if (depth >= minBfsDepth && byStateKey.size >= bfsTargetLoops && allGroupsSeen) {
       break;
     }
     if (hitNodeCap && byStateKey.size > 0) {
@@ -868,9 +870,10 @@ function computeSmallOrderAndPowers(state, maxOrder = 48, { onlyReducing = false
  * Synthesize a curated pool of structured, low-support shape-preserving
  * sequences for `cube`.
  */
-export function buildGuideData(cube, options = {}) {
+export function buildGuideData(inputCube, options = {}) {
   const { depth = 'deep', onProgress = null } = options;
   const isDeep = depth !== 'fast';
+  const cube = closeImpliedBonds(inputCube);
 
   const decomp = decomposeBandagedPieces(cube);
 
@@ -889,16 +892,17 @@ export function buildGuideData(cube, options = {}) {
 
   const budget = isDeep
     ? {
-        bfsMaxNodes: 25_000,
-        bfsTargetLoops: 250,
-        randomTrials: 100,
-        randomMaxLen: 22,
-        basePoolLimit: 140,
-        commLimit: 95,
-        commInvLimit: 35,
-        prodLimit: 45,
-        nestedBaseLimit: 45,
-        nestedCleanLimit: 32,
+        bfsMaxNodes: 160_000,
+        bfsTargetLoops: 1_100,
+        randomTrials: 320,
+        randomMaxLen: 28,
+        basePoolLimit: 320,
+        commLimit: 240,
+        commInvLimit: 120,
+        prodLimit: 120,
+        prodInvLimit: 80,
+        nestedBaseLimit: 110,
+        nestedCleanLimit: 84,
       }
     : {
         bfsMaxNodes: 6_000,
@@ -909,6 +913,7 @@ export function buildGuideData(cube, options = {}) {
         commLimit: 55,
         commInvLimit: 24,
         prodLimit: 28,
+        prodInvLimit: 20,
         nestedBaseLimit: 28,
         nestedCleanLimit: 20,
       };
@@ -1154,14 +1159,22 @@ export function buildGuideData(cube, options = {}) {
     }
   }
 
-  // 2c. Products (A)(B) & their canceling powers
-  const prodSlice = basePool.slice(0, budget.prodLimit);
-  for (let i = 0; i < prodSlice.length; i++) {
-    const a = prodSlice[i];
-    for (let j = i + 1; j < prodSlice.length; j++) {
-      const b = prodSlice[j];
+  // 2c. Products (A)(B) & (A)(B') & their canceling powers.
+  // Also pair the shortest base loops (top 40) against the entire basePool so
+  // short-loop + medium-loop parity/cycle cancellations are never missed.
+  const shortProdLimit = Math.min(basePool.length, isDeep ? 40 : 18);
+  for (let i = 0; i < Math.min(basePool.length, budget.prodLimit); i++) {
+    const a = basePool[i];
+    const jMax = i < shortProdLimit ? basePool.length : Math.min(basePool.length, budget.prodLimit);
+    for (let j = i + 1; j < jMax; j++) {
+      const b = basePool[j];
       const pState = composeCompact(a.state, b.state);
-      considerWithPowers(makeProductExpr(a.expr, b.expr), pState, 30);
+      considerWithPowers(makeProductExpr(a.expr, b.expr, false), pState, 30);
+
+      if (i < shortProdLimit || (i < budget.prodInvLimit && j < budget.prodInvLimit)) {
+        const pInvState = composeCompact(a.state, b.invState);
+        considerWithPowers(makeProductExpr(a.expr, b.expr, true), pInvState, 24);
+      }
     }
   }
 
@@ -2666,7 +2679,8 @@ function verifyAndRescueStageStabilizers(
   // Phase A: Scan remaining ranked permutations for the cleanest zero-gap ordering
   const evalCache = new Map();
   evalCache.set(0, initialEval);
-  for (let i = 1; i < rankedOrders.length; i++) {
+  const phaseALimit = Math.min(rankedOrders.length, 24);
+  for (let i = 1; i < phaseALimit; i++) {
     const ord = rankedOrders[i];
     const res = evaluateOrderStabilizers(ord);
     evalCache.set(i, res);
@@ -2885,7 +2899,8 @@ function verifyAndRescueStageStabilizers(
 
   // Pass B1: Fast 1-step synthesis across ranked orders
   let bestResidual = initialEval;
-  for (let ri = 0; ri < rankedOrders.length; ri++) {
+  const b1Limit = Math.min(rankedOrders.length, 12);
+  for (let ri = 0; ri < b1Limit; ri++) {
     const ord = rankedOrders[ri];
     const evalRes = evalCache.get(ri);
     const { resolved, evalRes: afterEval } = tryRescueOnOrder(ord, evalRes, false);
@@ -2898,7 +2913,8 @@ function verifyAndRescueStageStabilizers(
   }
 
   // Pass B2: Lazy depth-2 MITM synthesis only if B1 couldn't resolve any ordering
-  for (let ri = 0; ri < rankedOrders.length; ri++) {
+  const b2Limit = Math.min(rankedOrders.length, 6);
+  for (let ri = 0; ri < b2Limit; ri++) {
     const ord = rankedOrders[ri];
     const evalRes = evalCache.get(ri);
     const { resolved, evalRes: afterEval } = tryRescueOnOrder(ord, evalRes, true);

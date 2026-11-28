@@ -10,11 +10,18 @@
 // and is uniquely identified by its doubled midpoint (a + b) in {-2,-1,0,1,2}^3.
 
 import {
+  ALL_BONDS_MASK,
+  BLOCKERS,
   BOND_COUNT,
   FACES,
   FACE_CENTER_BOND,
+  FACE_CYCLES,
   NET_FACES,
+  applyQuarterTurn,
+  getBit,
+  getUnblockedFaces,
   invertSequence,
+  setBit,
   simplifySequence,
 } from './cube.js';
 
@@ -496,4 +503,303 @@ export function clusterLoops(loops, cube, mode = 'symmetry') {
     automorphismCount: auts.length,
     clusters,
   };
+}
+
+// Precomputed 54-slot lookup tables for fast implied-bond closure:
+// FACE_SLOT_NEXT[face][src] = dst after one clockwise quarter turn of `face`
+// FACE_BLOCKS_SLOT[face][slot] = 1 iff bond `slot` lies in BLOCKERS[face]
+const FACE_SLOT_NEXT = Object.freeze(
+  Object.fromEntries(
+    FACES.map((face) => {
+      const next = new Uint8Array(BOND_COUNT);
+      for (let i = 0; i < BOND_COUNT; i++) next[i] = i;
+      for (const cycle of FACE_CYCLES[face]) {
+        const len = cycle.length;
+        for (let i = 0; i < len; i++) {
+          const dst = cycle[i];
+          const src = cycle[(i + 1) % len];
+          next[src] = dst;
+        }
+      }
+      return [face, next];
+    }),
+  ),
+);
+
+const FACE_BLOCKS_SLOT = Object.freeze(
+  Object.fromEntries(
+    FACES.map((face) => {
+      const flags = new Uint8Array(BOND_COUNT);
+      const mask = BLOCKERS[face];
+      for (let i = 0; i < BOND_COUNT; i++) {
+        if ((mask & (1n << BigInt(i))) !== 0n) flags[i] = 1;
+      }
+      return [face, flags];
+    }),
+  ),
+);
+
+const CUBIE_DIRS = Object.freeze([
+  [1, 0, 0],
+  [-1, 0, 0],
+  [0, 1, 0],
+  [0, -1, 0],
+  [0, 0, 1],
+  [0, 0, -1],
+]);
+
+/**
+ * Sound, zero-search static implied-bond closure (< 0.1 ms):
+ * 1. Closes all intra-component adjacent cubie bonds (rigid-body transitivity).
+ * 2. Bonds any connected component containing >= 2 face centers to the core.
+ * 3. Bonds any cubie whose touching faces are all core-frozen to its adjacent centers.
+ * Repeats to fixed point. Never removes any legal move sequence.
+ */
+export function staticCloseImpliedBonds(cube) {
+  let out = cube;
+  let prev = -1n;
+
+  while (out !== prev) {
+    prev = out;
+    const compOf = new Int8Array(27).fill(-1);
+    let cid = 0;
+
+    for (let x = -1; x <= 1; x++) {
+      for (let y = -1; y <= 1; y++) {
+        for (let z = -1; z <= 1; z++) {
+          const startIdx = (x + 1) * 9 + (y + 1) * 3 + (z + 1);
+          if (compOf[startIdx] !== -1) continue;
+
+          const queue = [[x, y, z]];
+          compOf[startIdx] = cid;
+          let centers = 0;
+          let hasCore = false;
+
+          for (let h = 0; h < queue.length; h++) {
+            const c = queue[h];
+            const m = Math.abs(c[0]) + Math.abs(c[1]) + Math.abs(c[2]);
+            if (m === 0) hasCore = true;
+            else if (m === 1) centers++;
+
+            for (let di = 0; di < CUBIE_DIRS.length; di++) {
+              const d = CUBIE_DIRS[di];
+              const nx = c[0] + d[0];
+              const ny = c[1] + d[1];
+              const nz = c[2] + d[2];
+              if (nx < -1 || nx > 1 || ny < -1 || ny > 1 || nz < -1 || nz > 1) continue;
+              const nIdx = (nx + 1) * 9 + (ny + 1) * 3 + (nz + 1);
+              if (compOf[nIdx] !== -1) continue;
+              const b = bondBetweenCubies(c, [nx, ny, nz]);
+              if (b >= 0 && getBit(out, b)) {
+                compOf[nIdx] = cid;
+                queue.push([nx, ny, nz]);
+              }
+            }
+          }
+
+          if (centers >= 2 && !hasCore) {
+            for (let qi = 0; qi < queue.length; qi++) {
+              const c = queue[qi];
+              if (Math.abs(c[0]) + Math.abs(c[1]) + Math.abs(c[2]) === 1) {
+                const b = bondBetweenCubies(c, [0, 0, 0]);
+                if (b >= 0) out = setBit(out, b, true);
+              }
+            }
+          }
+
+          for (let qi = 0; qi < queue.length; qi++) {
+            const c = queue[qi];
+            for (let di = 0; di < CUBIE_DIRS.length; di++) {
+              const d = CUBIE_DIRS[di];
+              const nx = c[0] + d[0];
+              const ny = c[1] + d[1];
+              const nz = c[2] + d[2];
+              if (nx < -1 || nx > 1 || ny < -1 || ny > 1 || nz < -1 || nz > 1) continue;
+              const nIdx = (nx + 1) * 9 + (ny + 1) * 3 + (nz + 1);
+              if (compOf[nIdx] === cid) {
+                const b = bondBetweenCubies(c, [nx, ny, nz]);
+                if (b >= 0) out = setBit(out, b, true);
+              }
+            }
+          }
+
+          cid++;
+        }
+      }
+    }
+
+    const frozen = {
+      B: getBit(out, FACE_CENTER_BOND.B),
+      L: getBit(out, FACE_CENTER_BOND.L),
+      U: getBit(out, FACE_CENTER_BOND.U),
+      R: getBit(out, FACE_CENTER_BOND.R),
+      D: getBit(out, FACE_CENTER_BOND.D),
+      F: getBit(out, FACE_CENTER_BOND.F),
+    };
+
+    for (let x = -1; x <= 1; x++) {
+      for (let y = -1; y <= 1; y++) {
+        for (let z = -1; z <= 1; z++) {
+          if (Math.abs(x) + Math.abs(y) + Math.abs(z) < 2) continue;
+          if (x === 1 && !frozen.R) continue;
+          if (x === -1 && !frozen.L) continue;
+          if (y === 1 && !frozen.U) continue;
+          if (y === -1 && !frozen.D) continue;
+          if (z === 1 && !frozen.F) continue;
+          if (z === -1 && !frozen.B) continue;
+
+          for (let di = 0; di < CUBIE_DIRS.length; di++) {
+            const d = CUBIE_DIRS[di];
+            const nx = x + d[0];
+            const ny = y + d[1];
+            const nz = z + d[2];
+            if (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) === 1) {
+              const b = bondBetweenCubies([x, y, z], [nx, ny, nz]);
+              if (b >= 0) out = setBit(out, b, true);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Sound static + capped dynamic implied-bond closure.
+ *
+ * Adds every bond between adjacent cubies that can be proven never to separate
+ * under any reachable legal move sequence of `cube`. Uses a fast single-pass
+ * multi-bond witness BFS to eliminate non-implied bonds in < 1 ms on canonical
+ * cubes, followed by capped exact `(shape, ghost)` BFS for any surviving unset
+ * bonds. Any bond that hits the state cap is conservatively left unset, so this
+ * function never removes any legal move sequence.
+ */
+export function closeImpliedBonds(cube, options = {}) {
+  const {
+    maxStatesPerBond = 20_000,
+    maxTotalStates = 120_000,
+    witnessMaxShapes = 160,
+  } = options;
+
+  let cur = staticCloseImpliedBonds(cube);
+  if (cur === ALL_BONDS_MASK) return cur;
+
+  const initialUnblocked = getUnblockedFaces(cur);
+  if (initialUnblocked.length === 0) return ALL_BONDS_MASK;
+
+  let provenNotImplied = 0n;
+  for (let i = 0; i < initialUnblocked.length; i++) {
+    provenNotImplied |= BLOCKERS[initialUnblocked[i]];
+  }
+
+  // Collect unset bonds not cut at depth 0
+  const candidates = [];
+  for (let b = 0; b < BOND_COUNT; b++) {
+    if (!getBit(cur, b) && !getBit(provenNotImplied, b)) {
+      candidates.push(b);
+    }
+  }
+  if (candidates.length === 0) return cur;
+
+  // Pass 1: Fast single-pass witness BFS on `cur` tracking all candidate bonds at once.
+  // Any bond whose tracked slot crosses an unblocked face is provably NOT implied.
+  let remainingCount = candidates.length;
+  const initSlots = new Uint8Array(candidates);
+  const witnessVisited = new Set([cur]);
+  const witnessQueue = [{ state: cur, slots: initSlots }];
+
+  for (let h = 0; h < witnessQueue.length && remainingCount > 0; h++) {
+    const { state, slots } = witnessQueue[h];
+
+    for (let fi = 0; fi < FACES.length; fi++) {
+      const face = FACES[fi];
+      if ((state & BLOCKERS[face]) !== 0n) continue;
+
+      const blocksSlot = FACE_BLOCKS_SLOT[face];
+      for (let ci = 0; ci < candidates.length; ci++) {
+        const b = candidates[ci];
+        if (getBit(provenNotImplied, b)) continue;
+        if (blocksSlot[slots[ci]]) {
+          provenNotImplied |= 1n << BigInt(b);
+          remainingCount--;
+        }
+      }
+      if (remainingCount === 0) break;
+
+      if (witnessVisited.size >= witnessMaxShapes) continue;
+
+      const nextMap = FACE_SLOT_NEXT[face];
+      let ns = state;
+      let prevSlots = slots;
+      for (let t = 0; t < 3; t++) {
+        ns = applyQuarterTurn(ns, face);
+        const nextSlots = new Uint8Array(candidates.length);
+        for (let ci = 0; ci < candidates.length; ci++) {
+          nextSlots[ci] = nextMap[prevSlots[ci]];
+        }
+        prevSlots = nextSlots;
+
+        if (!witnessVisited.has(ns) && witnessVisited.size < witnessMaxShapes) {
+          witnessVisited.add(ns);
+          witnessQueue.push({ state: ns, slots: nextSlots });
+        }
+      }
+    }
+  }
+
+  if (remainingCount === 0) return cur;
+
+  // Pass 2: Exact capped `(shape, ghost)` BFS for each surviving unset bond.
+  let totalStates = 0;
+  for (let ci = 0; ci < candidates.length; ci++) {
+    const b = candidates[ci];
+    if (getBit(cur, b) || getBit(provenNotImplied, b)) continue;
+    const budget = Math.min(maxStatesPerBond, maxTotalStates - totalStates);
+    if (budget <= 1) break;
+
+    const startGhost = 1n << BigInt(b);
+    const visited = new Set([(cur << 54n) | startGhost]);
+    const q = [[cur, startGhost]];
+    let cut = false;
+    let capped = false;
+
+    for (let h = 0; h < q.length && !cut && !capped; h++) {
+      const [s, g] = q[h];
+      for (let fi = 0; fi < FACES.length; fi++) {
+        const face = FACES[fi];
+        if ((s & BLOCKERS[face]) !== 0n) continue;
+        if ((g & BLOCKERS[face]) !== 0n) {
+          cut = true;
+          break;
+        }
+        let ns = s;
+        let ng = g;
+        for (let t = 0; t < 3; t++) {
+          ns = applyQuarterTurn(ns, face);
+          ng = applyQuarterTurn(ng, face);
+          const key = (ns << 54n) | ng;
+          if (!visited.has(key)) {
+            if (visited.size >= budget) {
+              capped = true;
+              break;
+            }
+            visited.add(key);
+            q.push([ns, ng]);
+          }
+        }
+        if (capped) break;
+      }
+    }
+
+    totalStates += visited.size;
+    if (cut) {
+      provenNotImplied |= 1n << BigInt(b);
+    } else if (!capped) {
+      cur = staticCloseImpliedBonds(setBit(cur, b, true));
+    }
+  }
+
+  return cur;
 }

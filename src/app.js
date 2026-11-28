@@ -563,7 +563,7 @@ document.addEventListener('DOMContentLoaded', () => {
       guideFixedNoteEl.hidden = true;
     }
 
-    const cube = guideCubeBuiltFor;
+    const cube = guideData.cubeHex ? BigInt(guideData.cubeHex) : guideCubeBuiltFor;
 
     stages.forEach((stage, sIdx) => {
       const sec = document.createElement('section');

@@ -35,10 +35,12 @@ import {
   applySymmetryToExpr,
   applySymmetryToSequence,
   buildPieceNameSymMap,
+  closeImpliedBonds,
   describeCubeSymmetries,
   bondBetweenCubies,
   clusterLoops,
   getShapeAutomorphisms,
+  staticCloseImpliedBonds,
 } from '../src/symmetry.js';
 
 test('all 54 bond 3D coordinates are unique and round-trip via bondBetweenCubies', () => {
@@ -358,4 +360,63 @@ test('all 48 octahedral symmetries commute with WCA slice moves (M, E, S) and st
   assert.equal(bicubeFuseInfo.orientations, 3);
   assert.equal(bicubeFuseInfo.mirrors, 0);
   assert.match(bicubeFuseInfo.summary, /Rotationally symmetric \(3 orientations\)/);
+});
+
+test('staticCloseImpliedBonds and closeImpliedBonds close static & dynamic implied bonds soundly', () => {
+  // 1. Canonical cubes stay unchanged
+  for (const canonical of [0n, 0xb40d85a0n, 0x30500000140000n, 0x20180180c00806n]) {
+    assert.equal(staticCloseImpliedBonds(canonical), canonical);
+    assert.equal(closeImpliedBonds(canonical), canonical);
+  }
+  // Non-canonical 0x8900cc5a0 is missing its 3 center-core bonds (D=16, R=26, B=29)
+  assert.equal(staticCloseImpliedBonds(0x8900cc5a0n), 0x8b40dc5a0n);
+  assert.equal(closeImpliedBonds(0x8900cc5a0n), 0x8b40dc5a0n);
+
+  // 2. 2x2x1 square drawn with only 3 of 4 seams closes the 4th seam and restores mirror symmetry
+  const sq3 = makeBitSet([
+    bondBetweenCubies([0, 1, 0], [0, 1, 1]),
+    bondBetweenCubies([0, 1, 0], [1, 1, 0]),
+    bondBetweenCubies([0, 1, 1], [1, 1, 1]),
+  ]);
+  const sq4 = sq3 | (1n << BigInt(bondBetweenCubies([1, 1, 0], [1, 1, 1])));
+  assert.equal(getShapeAutomorphisms(sq3).length, 1);
+  assert.equal(staticCloseImpliedBonds(sq3), sq4);
+  assert.equal(closeImpliedBonds(sq3), sq4);
+  assert.equal(getShapeAutomorphisms(sq4).length, 2);
+
+  // 3. 2x2x2 block entered without the 3 center-core dots closes all 3 core bonds
+  const outer222 = [];
+  for (let x = -1; x <= 0; x++) {
+    for (let y = -1; y <= 0; y++) {
+      for (let z = 0; z <= 1; z++) {
+        if (x === 0 && y === 0 && z === 0) continue;
+        if (x + 1 <= 0 && !(x + 1 === 0 && y === 0 && z === 0)) {
+          outer222.push(bondBetweenCubies([x, y, z], [x + 1, y, z]));
+        }
+        if (y + 1 <= 0 && !(x === 0 && y + 1 === 0 && z === 0)) {
+          outer222.push(bondBetweenCubies([x, y, z], [x, y + 1, z]));
+        }
+        if (z + 1 <= 1 && !(x === 0 && y === 0 && z + 1 === 0)) {
+          outer222.push(bondBetweenCubies([x, y, z], [x, y, z + 1]));
+        }
+      }
+    }
+  }
+  const noCore222 = makeBitSet(outer222);
+  const full222 = closeImpliedBonds(noCore222);
+  assert.equal(staticCloseImpliedBonds(noCore222), full222);
+  assert.equal(getShapeAutomorphisms(full222).length, 6);
+
+  // 4. Dynamic implied bonds: hidden 6-fold symmetry (0x168080200 -> 0x1681b0b40)
+  // and dynamically locked 5-face slab (0x208000b400264 -> 0x3ffc01ffe00fff)
+  const dynSym = closeImpliedBonds(0x168080200n);
+  assert.equal(dynSym, 0x1681b0b40n);
+  assert.equal(getShapeAutomorphisms(dynSym).length, 6);
+
+  const dynSlab = closeImpliedBonds(0x208000b400264n);
+  assert.equal(dynSlab, 0x3ffc01ffe00fffn);
+  assert.equal(getShapeAutomorphisms(dynSlab).length, 16);
+
+  // 5. Locked cube closes to ALL_BONDS_MASK
+  assert.equal(closeImpliedBonds(makeBitSet(CENTER_CORE_INDICES)), ALL_BONDS_MASK);
 });
