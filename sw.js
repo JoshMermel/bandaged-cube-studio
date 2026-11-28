@@ -2,7 +2,8 @@
 // Online users always receive fresh deploys immediately; offline users
 // get the full static app (including ES modules and the Web Worker).
 
-const CACHE_NAME = 'bandaged-cube-studio-v19';
+const CACHE_PREFIX = 'bandaged-cube-studio-';
+const CACHE_NAME = `${CACHE_PREFIX}v20`;
 
 const PRECACHE_ASSETS = [
   './',
@@ -38,7 +39,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k !== CACHE_NAME)
+            .filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME)
             .map((k) => caches.delete(k)),
         ),
       )
@@ -63,10 +64,12 @@ self.addEventListener('fetch', (event) => {
         return response;
       })
       .catch(() =>
-        caches.match(request).then((cached) => {
-          if (cached) return cached;
-          return request.mode === 'navigate' ? caches.match('./index.html') : Response.error();
-        }),
+        caches.open(CACHE_NAME).then((cache) =>
+          cache.match(request).then((cached) => {
+            if (cached) return cached;
+            return request.mode === 'navigate' ? cache.match('./index.html') : Response.error();
+          }),
+        ),
       ),
   );
 });
