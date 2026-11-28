@@ -22,9 +22,16 @@ import {
   createSolvedState,
   getStateAfterMoves,
 } from './cube3d.js';
-import { curateStages } from './guide.js';
+import { curateStages, formatStageHeadline } from './guide.js';
 import { CubeNet } from './net-ui.js';
 import { analyzeShapespace } from './solver.js';
+import {
+  CUBE_SYMMETRIES,
+  applySymmetryToExpr,
+  applySymmetryToSequence,
+  buildPieceNameSymMap,
+  describeCubeSymmetries,
+} from './symmetry.js';
 
 const EXPLORER_MAX_STATES = 500;
 
@@ -445,6 +452,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const guideStatusEl = document.getElementById('guide-status');
   const guideFixedNoteEl = document.getElementById('guide-fixed-note');
   const guidePreviewNoteEl = document.getElementById('guide-preview-note');
+  const guideSymNoteEl = document.getElementById('guide-sym-note');
   const guideCancelBtn = document.getElementById('guide-cancel-btn');
   const guideStagesEl = document.getElementById('guide-stages');
 
@@ -467,6 +475,7 @@ document.addEventListener('DOMContentLoaded', () => {
     guideCancelBtn.hidden = true;
     guideFixedNoteEl.hidden = true;
     guidePreviewNoteEl.hidden = true;
+    guideSymNoteEl.hidden = true;
     guideData = null;
     stageOrder = [];
     guideCubeBuiltFor = null;
@@ -526,6 +535,7 @@ document.addEventListener('DOMContentLoaded', () => {
       guideStatusEl.textContent = guideData.reason;
       guideFixedNoteEl.hidden = true;
       guidePreviewNoteEl.hidden = true;
+      guideSymNoteEl.hidden = true;
       return;
     }
 
@@ -536,6 +546,14 @@ document.addEventListener('DOMContentLoaded', () => {
       `${stages.length} solving ${stages.length === 1 ? 'stage' : 'stages'} · ` +
       `${totalShown} curated ${totalShown === 1 ? 'sequence' : 'sequences'}`;
     guidePreviewNoteEl.hidden = totalShown === 0;
+
+    const symInfo = describeCubeSymmetries(guideData.autSymIds);
+    if (symInfo && totalShown > 0) {
+      guideSymNoteEl.textContent = symInfo.summary;
+      guideSymNoteEl.hidden = false;
+    } else {
+      guideSymNoteEl.hidden = true;
+    }
 
     if (guideData.fixedBlockLabels && guideData.fixedBlockLabels.length > 0) {
       guideFixedNoteEl.textContent = `Fixed: ${guideData.fixedBlockLabels.join(', ')}`;
@@ -620,27 +638,31 @@ document.addEventListener('DOMContentLoaded', () => {
           const canvas = document.createElement('canvas');
           const postState = getStateAfterMoves(alg.rawMoves, 1);
           const stageGe = alg.groupEffects[stage.stageKey];
-          const cubieKeysByName = guideData.stageMeta[stage.stageKey]?.pieceCubieKeysByName;
-          const highlightHomeKeys = new Set();
-          if (stageGe && cubieKeysByName) {
-            for (const cyc of stageGe.cycles) {
-              for (const name of cyc) {
-                for (const k of cubieKeysByName[name] || []) highlightHomeKeys.add(k);
+          const stageMetaObj = guideData.stageMeta[stage.stageKey];
+          const cubieKeysByName = stageMetaObj?.pieceCubieKeysByName;
+          const buildHighlightKeys = (nameMap = null) => {
+            const keys = new Set();
+            if (stageGe && cubieKeysByName) {
+              const addName = (name) => {
+                const mapped = nameMap && nameMap[name] ? nameMap[name] : name;
+                for (const k of cubieKeysByName[mapped] || []) keys.add(k);
+              };
+              for (const cyc of stageGe.cycles) {
+                for (const name of cyc) addName(name);
               }
+              for (const name of stageGe.inPlace) addName(name);
             }
-            for (const name of stageGe.inPlace) {
-              for (const k of cubieKeysByName[name] || []) highlightHomeKeys.add(k);
-            }
-          }
+            return keys.size > 0 ? keys : null;
+          };
           const preview3d = attachDraggableCube3D(canvas, postState, cube, {
             width: 146,
             height: 124,
             dimUntouched: true,
-            highlightHomeKeys: highlightHomeKeys.size > 0 ? highlightHomeKeys : null,
+            highlightHomeKeys: buildHighlightKeys(null),
           });
           col3d.appendChild(canvas);
 
-          // Right: plain-English description + structured notation + invert/expand/copy
+          // Right: plain-English description + structured notation + invert/mirror/expand/copy
           const colInfo = document.createElement('div');
           colInfo.className = 'alg-info-col';
 
@@ -673,14 +695,60 @@ document.addEventListener('DOMContentLoaded', () => {
           const actionsRow = document.createElement('div');
           actionsRow.className = 'alg-actions-row';
 
+          // Build deduplicated stage-distinct symmetry variants (identity, proper rotations, mirrors)
+          const symVariants = [{ sym: CUBE_SYMMETRIES[0], nameMap: null }];
+          const autSymIds = guideData.autSymIds || [];
+          if (autSymIds.length > 1 && stageGe && cubieKeysByName) {
+            const allStageCubieKeys = new Set();
+            for (const keys of Object.values(cubieKeysByName)) {
+              for (let i = 0; i < keys.length; i++) allStageCubieKeys.add(keys[i]);
+            }
+            const stageSig = (st) => {
+              const parts = [];
+              for (let i = 0; i < st.cubies.length; i++) {
+                const c = st.cubies[i];
+                const hk = `${c.home[0]},${c.home[1]},${c.home[2]}`;
+                if (!allStageCubieKeys.has(hk)) continue;
+                const dirs = Object.keys(c.stickers).sort();
+                parts.push(`${hk}@${c.pos[0]},${c.pos[1]},${c.pos[2]}:${dirs.map((d) => c.stickers[d]).join('')}`);
+              }
+              return parts.join('|');
+            };
+            const seenSigs = new Set([stageSig(postState)]);
+            const orderedAuts = autSymIds
+              .map((id) => CUBE_SYMMETRIES[id])
+              .filter((s) => s && !s.isIdentity)
+              .sort((a, b) => Number(a.isMirror) - Number(b.isMirror));
+            for (let i = 0; i < orderedAuts.length; i++) {
+              const sym = orderedAuts[i];
+              const symMoves = applySymmetryToSequence(alg.rawMoves, sym);
+              const sig = stageSig(getStateAfterMoves(symMoves, 1));
+              if (seenSigs.has(sig)) continue;
+              seenSigs.add(sig);
+              symVariants.push({
+                sym,
+                nameMap: buildPieceNameSymMap(cubieKeysByName, sym),
+              });
+            }
+          }
+
           let isInverted = false;
+          let symIdx = 0;
           let invRawMoves = null;
-          const getActiveMoves = () => {
-            if (!isInverted) return alg.rawMoves;
+          const getInvRawMoves = () => {
             if (!invRawMoves) invRawMoves = simplifySequence(invertSequence(alg.rawMoves));
             return invRawMoves;
           };
-          const getActiveExpr = () => (isInverted && alg.invExprText ? alg.invExprText : alg.exprText);
+          const getActiveMoves = () => {
+            const baseMoves = isInverted ? getInvRawMoves() : alg.rawMoves;
+            const sym = symVariants[symIdx].sym;
+            return sym.isIdentity ? baseMoves : applySymmetryToSequence(baseMoves, sym);
+          };
+          const getActiveExpr = () => {
+            const baseExpr = isInverted && alg.invExprText ? alg.invExprText : alg.exprText;
+            const sym = symVariants[symIdx].sym;
+            return sym.isIdentity ? baseExpr : applySymmetryToExpr(baseExpr, sym);
+          };
 
           const lenSpan = document.createElement('span');
           lenSpan.textContent = `${alg.rawMoves.length}m raw`;
@@ -708,31 +776,87 @@ document.addEventListener('DOMContentLoaded', () => {
           }
 
           let twz = null;
+          let invertBtn = null;
+          let symBtn = null;
+
+          const formatSymBtnLabel = () => {
+            const total = symVariants.length;
+            if (total === 2) {
+              const isMir = symVariants[1].sym.isMirror;
+              if (symIdx === 0) return isMir ? 'mirror' : 're-orient';
+              return isMir ? 'mirrored' : 're-oriented';
+            }
+            const curSym = symVariants[symIdx].sym;
+            if (symIdx === 0) {
+              const hasRot = symVariants.some((v, idx) => idx > 0 && !v.sym.isMirror);
+              const hasMir = symVariants.some((v, idx) => idx > 0 && v.sym.isMirror);
+              const prefix =
+                hasRot && hasMir ? 're-orient / mirror' : hasMir ? 'mirror' : 're-orient';
+              return `${prefix} (1/${total})`;
+            }
+            return `${curSym.isMirror ? 'mirrored' : 'rotated'} (${symIdx + 1}/${total})`;
+          };
+
+          const syncCardView = ({ recenter = false } = {}) => {
+            const variant = symVariants[symIdx];
+            const activeMoves = getActiveMoves();
+            const activeRawStr = activeMoves.join(' ');
+            const rawExpr = getActiveExpr();
+            const activeExpr =
+              !rawExpr.includes('[') && !rawExpr.includes('(') ? activeRawStr : rawExpr;
+            exprEl.textContent = activeExpr;
+            headline.textContent =
+              stageGe && stageMetaObj
+                ? formatStageHeadline(stageGe, stageMetaObj, isInverted, {
+                    nameMap: variant.nameMap,
+                    mirrorTwists: variant.sym.isMirror,
+                  })
+                : isInverted
+                  ? alg.invHeadline || alg.headline
+                  : alg.headline;
+            lenSpan.textContent = `${activeMoves.length}m raw`;
+            if (rawBox) {
+              rawBox.textContent = activeRawStr;
+              if (expandBtn) expandBtn.hidden = activeExpr === activeRawStr;
+              if (activeExpr === activeRawStr) rawBox.hidden = true;
+            }
+            if (twz) twz.href = twizzleUrl(activeExpr);
+            preview3d.setState(getStateAfterMoves(activeMoves, 1), {
+              highlightHomeKeys: buildHighlightKeys(variant.nameMap),
+              recenter,
+            });
+            if (invertBtn) invertBtn.textContent = isInverted ? 'original' : 'invert';
+            if (symBtn) symBtn.textContent = formatSymBtnLabel();
+          };
+
           const isStageSelfInverse = alg.isSelfInverse || Boolean(stageGe?.isSelfInverse);
           if (!isStageSelfInverse && alg.invExprText) {
-            const invertBtn = document.createElement('button');
+            invertBtn = document.createElement('button');
             invertBtn.type = 'button';
             invertBtn.className = 'btn-link';
             invertBtn.textContent = 'invert';
             invertBtn.title = 'Show the inverse sequence and reversed 3D effect';
             invertBtn.addEventListener('click', () => {
               isInverted = !isInverted;
-              const activeMoves = getActiveMoves();
-              const activeExpr = getActiveExpr();
-              const activeRawStr = activeMoves.join(' ');
-              exprEl.textContent = activeExpr;
-              headline.textContent = isInverted ? alg.invHeadline || alg.headline : alg.headline;
-              lenSpan.textContent = `${activeMoves.length}m raw`;
-              if (rawBox) {
-                rawBox.textContent = activeRawStr;
-                if (expandBtn) expandBtn.hidden = activeExpr === activeRawStr;
-                if (activeExpr === activeRawStr) rawBox.hidden = true;
-              }
-              if (twz) twz.href = twizzleUrl(activeExpr);
-              preview3d.setState(getStateAfterMoves(activeMoves, 1));
-              invertBtn.textContent = isInverted ? 'original' : 'invert';
+              syncCardView({ recenter: false });
             });
             actionsRow.appendChild(invertBtn);
+          }
+
+          if (symVariants.length > 1) {
+            symBtn = document.createElement('button');
+            symBtn.type = 'button';
+            symBtn.className = 'btn-link';
+            symBtn.textContent = formatSymBtnLabel();
+            symBtn.title =
+              symVariants.length === 2 && symVariants[1].sym.isMirror
+                ? 'Show the mirrored sequence and 3D effect'
+                : 'Cycle through symmetry-equivalent orientations and mirrors of this sequence';
+            symBtn.addEventListener('click', () => {
+              symIdx = (symIdx + 1) % symVariants.length;
+              syncCardView({ recenter: true });
+            });
+            actionsRow.appendChild(symBtn);
           }
 
           const copyBtn = document.createElement('button');

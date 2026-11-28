@@ -32,7 +32,10 @@ import {
   BOND_POSITIONS,
   CUBE_SYMMETRIES,
   applySymmetryToCube,
+  applySymmetryToExpr,
   applySymmetryToSequence,
+  buildPieceNameSymMap,
+  describeCubeSymmetries,
   bondBetweenCubies,
   clusterLoops,
   getShapeAutomorphisms,
@@ -307,4 +310,52 @@ test('clusterLoopsByEffect groups different-length same-effect algs together wit
   assert.equal(byInv.clusters.length, 1);
   assert.equal(byInv.clusters[0].representative.length, 4);
   assert.equal(byInv.clusters[0].variants.length, 2);
+});
+
+test('all 48 octahedral symmetries commute with WCA slice moves (M, E, S) and structured expressions', () => {
+  const sliceMoves = ['M', 'M2', "M'", 'E', 'E2', "E'", 'S', 'S2', "S'"];
+  for (const sym of CUBE_SYMMETRIES) {
+    for (const mv of sliceMoves) {
+      const mapped = applySymmetryToSequence([mv], sym);
+      assert.equal(mapped.length, 1);
+      const viaMap = serializeCubeState(getStateAfterMoves(mapped, 1), { trackCenters: false });
+      const viaConj = serializeCubeState(conjugateCubeState(getStateAfterMoves([mv], 1), sym), {
+        trackCenters: false,
+      });
+      assert.equal(viaMap, viaConj, `Slice symmetry mismatch for sym=${sym.id} move=${mv} -> ${mapped[0]}`);
+    }
+  }
+
+  // Mirror across L <-> R
+  const lrMirror = CUBE_SYMMETRIES.find(
+    (s) =>
+      s.isMirror &&
+      s.faceMap.L === 'R' &&
+      s.faceMap.R === 'L' &&
+      s.faceMap.U === 'U' &&
+      s.faceMap.F === 'F',
+  );
+  assert.ok(lrMirror);
+  assert.equal(applySymmetryToExpr("[U L U', F' U F]", lrMirror), "[U' R' U, F U' F']");
+  assert.equal(applySymmetryToExpr("(E F') × 4", lrMirror), "(E' F) × 4");
+  assert.equal(applySymmetryToExpr("U2 F M F2 M' F U2", lrMirror), "U2 F' M F2 M' F' U2");
+
+  // describeCubeSymmetries covers asymmetric, mirror-only, rotation-only, and full symmetry
+  assert.equal(describeCubeSymmetries([0]), null);
+  const fuseInfo = describeCubeSymmetries(getShapeAutomorphisms(0xb40d85a0n).map((s) => s.id));
+  assert.equal(fuseInfo.orientations, 3);
+  assert.equal(fuseInfo.mirrors, 3);
+  assert.match(fuseInfo.summary, /3 orientations & mirrors/);
+
+  const clockInfo = describeCubeSymmetries(getShapeAutomorphisms(0x20n).map((s) => s.id));
+  assert.equal(clockInfo.orientations, 1);
+  assert.equal(clockInfo.mirrors, 1);
+  assert.match(clockInfo.summary, /Mirror-symmetric/);
+
+  const bicubeFuseInfo = describeCubeSymmetries(
+    getShapeAutomorphisms(0x60000b43f85a1n).map((s) => s.id),
+  );
+  assert.equal(bicubeFuseInfo.orientations, 3);
+  assert.equal(bicubeFuseInfo.mirrors, 0);
+  assert.match(bicubeFuseInfo.summary, /Rotationally symmetric \(3 orientations\)/);
 });

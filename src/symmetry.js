@@ -185,6 +185,27 @@ function buildOctahedralSymmetries() {
               moveMap[`${f}2`] = `${tf}2`;
             }
           }
+          // WCA middle slices: M follows L, E follows D, S follows F
+          const SLICE_REF = [
+            ['M', 'L'],
+            ['E', 'D'],
+            ['S', 'F'],
+          ];
+          const FACE_TO_SLICE = {
+            L: ['M', false],
+            R: ['M', true],
+            D: ['E', false],
+            U: ['E', true],
+            F: ['S', false],
+            B: ['S', true],
+          };
+          for (const [sl, refFace] of SLICE_REF) {
+            const [targetSl, flippedAxis] = FACE_TO_SLICE[faceMap[refFace]];
+            const flipSign = flippedAxis !== isMirror;
+            moveMap[sl] = flipSign ? `${targetSl}'` : targetSl;
+            moveMap[`${sl}'`] = flipSign ? targetSl : `${targetSl}'`;
+            moveMap[`${sl}2`] = `${targetSl}2`;
+          }
 
           syms.push(
             Object.freeze({
@@ -236,6 +257,92 @@ export function applySymmetryToSequence(moves, sym) {
     transformed[i] = map[moves[i]];
   }
   return simplifySequence(transformed);
+}
+
+/**
+ * Transform a structured algorithm expression (`[A, B]`, `[A : B]`, `(A) × k`,
+ * outer & M/E/S slice moves) by an octahedral symmetry `sym`.
+ */
+export function applySymmetryToExpr(exprText, sym) {
+  if (!exprText || sym.isIdentity) return exprText;
+  const map = sym.moveMap;
+  return exprText.replace(/(?<![A-Za-z])([UDFBRLMES](?:2|')?)/g, (tok) => map[tok] ?? tok);
+}
+
+/**
+ * Map every piece name in a stage (via `pieceCubieKeysByName`) to its image
+ * piece name under symmetry `sym`, plus the transformed cubie-key lookup.
+ */
+export function buildPieceNameSymMap(pieceCubieKeysByName, sym) {
+  if (!pieceCubieKeysByName || sym.isIdentity) return null;
+  const keyToName = new Map();
+  for (const [name, keys] of Object.entries(pieceCubieKeysByName)) {
+    for (let i = 0; i < keys.length; i++) keyToName.set(keys[i], name);
+  }
+  const m = sym.mat;
+  const nameMap = {};
+  for (const [name, keys] of Object.entries(pieceCubieKeysByName)) {
+    if (!keys || keys.length === 0) {
+      nameMap[name] = name;
+      continue;
+    }
+    const [x, y, z] = keys[0].split(',').map(Number);
+    const nx = m[0][0] * x + m[0][1] * y + m[0][2] * z;
+    const ny = m[1][0] * x + m[1][1] * y + m[1][2] * z;
+    const nz = m[2][0] * x + m[2][1] * y + m[2][2] * z;
+    nameMap[name] = keyToName.get(`${nx},${ny},${nz}`) || name;
+  }
+  return nameMap;
+}
+
+/**
+ * Summarize a puzzle's automorphism group (`autSymIds`) for human display.
+ * Returns null if the puzzle has no non-trivial symmetries.
+ */
+export function describeCubeSymmetries(autSymIds) {
+  if (!autSymIds || autSymIds.length <= 1) return null;
+  const auts = autSymIds.map((id) => CUBE_SYMMETRIES[id]).filter(Boolean);
+  if (auts.length <= 1) return null;
+
+  const rotations = auts.filter((s) => !s.isMirror); // includes identity
+  const mirrors = auts.filter((s) => s.isMirror);
+
+  const describeMirrorPlane = (sym) => {
+    const fm = sym.faceMap;
+    const pairs = [];
+    const seen = new Set();
+    for (const f of ['L', 'R', 'U', 'D', 'F', 'B']) {
+      const tf = fm[f];
+      if (tf !== f && !seen.has(f) && !seen.has(tf)) {
+        seen.add(f);
+        seen.add(tf);
+        pairs.push(`${f} ↔ ${tf}`);
+      }
+    }
+    if (pairs.length === 1) return pairs[0];
+    if (pairs.length === 2) return pairs.join(', ');
+    return 'point-symmetric';
+  };
+
+  let summary;
+  if (rotations.length === 1 && mirrors.length === 1) {
+    const plane = describeMirrorPlane(mirrors[0]);
+    summary =
+      plane === 'point-symmetric'
+        ? 'Point-symmetric — sequences also work mirrored.'
+        : `Mirror-symmetric (${plane}) — sequences also work mirrored.`;
+  } else if (mirrors.length === 0) {
+    summary = `Rotationally symmetric (${rotations.length} orientations) — sequences also work re-oriented.`;
+  } else {
+    summary = `Symmetric (${rotations.length} orientations & mirrors) — sequences also work re-oriented or mirrored.`;
+  }
+
+  return {
+    total: auts.length,
+    orientations: rotations.length,
+    mirrors: mirrors.length,
+    summary,
+  };
 }
 
 /**

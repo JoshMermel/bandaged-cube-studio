@@ -468,8 +468,9 @@ export function attachDraggableCube3D(
   let centerOri =
     trackCenters && !Array.isArray(stateOrCubies) ? stateOrCubies.centerOri : null;
 
-  const initialCam = dimUntouched
-    ? bestCameraForMovedCubies(cubies, highlightHomeKeys)
+  let activeHighlightKeys = highlightHomeKeys;
+  let initialCam = dimUntouched
+    ? bestCameraForMovedCubies(cubies, activeHighlightKeys)
     : { yaw: DEFAULT_YAW, pitch: DEFAULT_PITCH };
   let yaw = initialCam.yaw;
   let pitch = initialCam.pitch;
@@ -498,7 +499,7 @@ export function attachDraggableCube3D(
       lockLineWidth: 1.8,
       centerOri,
       dimUntouched,
-      highlightHomeKeys,
+      highlightHomeKeys: activeHighlightKeys,
     });
     ctx.restore();
   }
@@ -536,9 +537,17 @@ export function attachDraggableCube3D(
   render();
   return {
     render,
-    setState(nextState) {
+    setState(nextState, { highlightHomeKeys: nextHighlight, recenter = false } = {}) {
       cubies = Array.isArray(nextState) ? nextState : nextState.cubies;
       centerOri = trackCenters && !Array.isArray(nextState) ? nextState.centerOri : null;
+      if (nextHighlight !== undefined) {
+        activeHighlightKeys = nextHighlight;
+      }
+      if (recenter && dimUntouched) {
+        initialCam = bestCameraForMovedCubies(cubies, activeHighlightKeys);
+        yaw = initialCam.yaw;
+        pitch = initialCam.pitch;
+      }
       render();
     },
   };

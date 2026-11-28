@@ -2481,17 +2481,27 @@ function classifyStageRole(ge) {
   return 'multi-cycle';
 }
 
-function formatStageHeadline(ge, meta, invertCycles = false) {
+export function formatStageHeadline(
+  ge,
+  meta,
+  invertCycles = false,
+  { nameMap = null, mirrorTwists = false } = {},
+) {
   const parts = [];
-  const orientCycle = (c) =>
-    invertCycles && c.length >= 3 ? [c[0], ...c.slice(1).reverse()] : c;
+  const mapName = (n) => (nameMap && nameMap[n] ? nameMap[n] : n);
+  const orientCycle = (c) => {
+    const mapped = nameMap ? c.map(mapName) : c;
+    return invertCycles && mapped.length >= 3 ? [mapped[0], ...mapped.slice(1).reverse()] : mapped;
+  };
+  const flipTwist = Boolean(invertCycles) !== Boolean(mirrorTwists);
   const formatInPlace = (name, idx) => {
+    const mapped = mapName(name);
     if (meta.kind === 'corner' && ge.inPlaceTwists && ge.inPlaceTwists[idx]) {
       const tw = ge.inPlaceTwists[idx];
-      const arrow = invertCycles ? (tw === 1 ? '↺' : '↻') : (tw === 1 ? '↻' : '↺');
-      return `${name} ${arrow}`;
+      const arrow = flipTwist ? (tw === 1 ? '↺' : '↻') : (tw === 1 ? '↻' : '↺');
+      return `${mapped} ${arrow}`;
     }
-    return name;
+    return mapped;
   };
 
   if (ge.cycles.length === 1 && ge.cycles[0].length === 3 && ge.inPlace.length === 0) {
@@ -2514,13 +2524,13 @@ function formatStageHeadline(ge, meta, invertCycles = false) {
     ge.inPlace.length === 0
   ) {
     parts.push(
-      `Swaps 2 pairs of ${meta.pluralLabel}: ${ge.cycles[0].join(' ↔ ')}, ${ge.cycles[1].join(' ↔ ')}`,
+      `Swaps 2 pairs of ${meta.pluralLabel}: ${ge.cycles[0].map(mapName).join(' ↔ ')}, ${ge.cycles[1].map(mapName).join(' ↔ ')}`,
     );
   } else if (ge.cycles.length === 1 && ge.cycles[0].length === 2 && ge.inPlace.length === 0) {
-    parts.push(`Swaps 2 ${meta.pluralLabel}: ${ge.cycles[0].join(' ↔ ')}`);
+    parts.push(`Swaps 2 ${meta.pluralLabel}: ${ge.cycles[0].map(mapName).join(' ↔ ')}`);
   } else {
     const cycStrs = ge.cycles.map((c) =>
-      c.length === 2 ? c.join(' ↔ ') : orientCycle(c).join(' → '),
+      c.length === 2 ? c.map(mapName).join(' ↔ ') : orientCycle(c).join(' → '),
     );
     if (cycStrs.length > 0) {
       parts.push(`Moves ${meta.pluralLabel}: ${cycStrs.join('; ')}`);
