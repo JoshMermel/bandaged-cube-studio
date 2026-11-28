@@ -63,6 +63,15 @@ const SOLVED_CUBIES = createSolvedCubies();
 const CUBIE_INDEX_BY_KEY = new Map(
   SOLVED_CUBIES.map((c, idx) => [`${c.home[0]},${c.home[1]},${c.home[2]}`, idx]),
 );
+const OUTER_FACE_TURNS = Object.freeze(
+  FACES.map((face) =>
+    [face, `${face}2`, `${face}'`].map((mv) => ({
+      face,
+      mv,
+      st: getCompactStateAfterMoves([mv]),
+    })),
+  ),
+);
 
 function buildSliceInternalMask(axis) {
   let mask = 0n;
@@ -468,6 +477,54 @@ function factorConjugate(moves) {
   };
 }
 
+function factorExactCommutator(moves) {
+  const n = moves.length;
+  if (n < 6 || n % 2 !== 0) return null;
+  const half = n / 2;
+  for (let aLen = 1; aLen < half; aLen++) {
+    const bLen = half - aLen;
+    let ok = true;
+    for (let i = 0; i < aLen; i++) {
+      if (moves[half + i] !== oppositeTurn(moves[aLen - 1 - i])) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) continue;
+    for (let i = 0; i < bLen; i++) {
+      if (moves[half + aLen + i] !== oppositeTurn(moves[aLen + bLen - 1 - i])) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      return `[${moves.slice(0, aLen).join(' ')}, ${moves.slice(aLen, half).join(' ')}]`;
+    }
+  }
+  return null;
+}
+
+function factorExactPower(moves) {
+  const n = moves.length;
+  if (n < 6) return null;
+  for (let k = Math.min(n >> 1, 12); k >= 2; k--) {
+    if (n % k !== 0) continue;
+    const u = n / k;
+    if (u < 2) continue;
+    let ok = true;
+    for (let i = u; i < n; i++) {
+      if (moves[i] !== moves[i % u]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      return { text: `(${moves.slice(0, u).join(' ')}) × ${k}`, u, k };
+    }
+  }
+  return null;
+}
+
 function makeBaseExpr(moves) {
   const simplified = foldOuterPairsToSlices(simplifySequence(moves));
   const factored = factorConjugate(simplified);
@@ -483,11 +540,19 @@ function makeBaseExpr(moves) {
       cost: 10 + factored.setup.length * 1.5 + factored.core.length * 1.0,
     };
   }
+  // Post-pass readability factoring on flat sequences: prefer exact power for k >= 3
+  // (e.g. (U2 B2) × 3), exact commutator [A, B] (e.g. [U B2 U', F']), then k === 2 power.
+  const pow = factorExactPower(simplified);
+  const text =
+    (pow && pow.k >= 3 && pow.text) ||
+    factorExactCommutator(simplified) ||
+    (pow && pow.text) ||
+    simplified.join(' ');
   return {
     type: 'base',
     moves: simplified,
     estMoves: simplified.length,
-    text: simplified.join(' '),
+    text,
     cost: 10 + simplified.length * 1.0,
   };
 }
@@ -544,14 +609,16 @@ function fastSeamCancelledLen(aMoves, bMoves) {
   return len;
 }
 
+function isStructuredBaseText(text) {
+  return text !== null && (text.includes('[') || text.includes('('));
+}
+
 function makeProductExpr(a, b, invertB = false, bInvMoves = null) {
   if (a.type === 'base' && b.type === 'base') {
     const bMoves = invertB ? (bInvMoves || invertSequence(b.moves)) : b.moves;
     const estMoves = fastSeamCancelledLen(a.moves, bMoves);
-    const hasBrackets =
-      (a.text !== null && a.text.includes('[')) ||
-      (b.text !== null && b.text.includes('['));
-    const cost = hasBrackets
+    const hasStructured = isStructuredBaseText(a.text) || isStructuredBaseText(b.text);
+    const cost = hasStructured
       ? Math.min(10 + estMoves, a.cost - 10 + (b.cost - 10) + 11.5)
       : 10 + estMoves;
     return {
@@ -589,8 +656,8 @@ function formatExprText(expr) {
     if (
       expr.a.type === 'base' &&
       expr.b.type === 'base' &&
-      !aText.includes('[') &&
-      !bText.includes('[')
+      !isStructuredBaseText(aText) &&
+      !isStructuredBaseText(bText)
     ) {
       const bMoves = expr.invertB ? invertSequence(expr.b.moves) : expr.b.moves;
       expr.text = makeBaseExpr([...expr.a.moves, ...bMoves]).text;
@@ -622,8 +689,8 @@ function formatInvertedExprText(expr) {
     if (
       expr.a.type === 'base' &&
       expr.b.type === 'base' &&
-      !first.includes('[') &&
-      !second.includes('[')
+      !isStructuredBaseText(first) &&
+      !isStructuredBaseText(second)
     ) {
       const bMoves = expr.invertB ? expr.b.moves : invertSequence(expr.b.moves);
       const aMoves = invertSequence(expr.a.moves);
@@ -1320,6 +1387,39 @@ export function buildGuideData(inputCube, options = {}) {
     }
   }
 
+  // 2d-conj: Conjugate top low-support clean algs by shortest non-slice base loops
+  // S · clean · S' so orbit-bridging & GF(3) twists reuse concise known cores cleanly.
+  {
+    const conjSetups = basePool
+      .filter((b) => !b.isSliceBase && b.moves.length <= 5)
+      .slice(0, 16)
+      .map((s) => ({ ...s, invMoves: invertSequence(s.moves) }));
+    if (conjSetups.length > 0) {
+      const conjCores = Array.from(bestByState.values())
+        .filter(
+          (e) =>
+            e.numGroupsTouched === 1 &&
+            e.pa.totalAffectedPieces <= 4 &&
+            e.expr.estMoves <= 16,
+        )
+        .sort((a, b) => a.expr.cost - b.expr.cost)
+        .slice(0, 20);
+      for (let ci = 0; ci < conjCores.length; ci++) {
+        const core = conjCores[ci];
+        const coreMoves = expandExprMoves(core.expr);
+        for (let si = 0; si < conjSetups.length; si++) {
+          const s = conjSetups[si];
+          const st = conjugateByCompact(s.state, core.state, s.invState);
+          const existing = bestByState.get(serializeCompact(st));
+          if (existing && existing.expr.cost <= 10 + coreMoves.length + s.moves.length * 1.5) {
+            continue;
+          }
+          consider(makeBaseExpr([...s.moves, ...coreMoves, ...s.invMoves]), st);
+        }
+      }
+    }
+  }
+
   // 2e. Orientation-extraction pass (fast < 1ms):
   //   (i) Multiply same-support pure cycles/swaps (cancels permutation -> pure 2-flip / 2-twist!)
   //  (ii) If edges or corners still lack a short pure flip/twist, multiply pairs of short
@@ -1951,8 +2051,8 @@ export function buildGuideData(inputCube, options = {}) {
       expr.type === 'product' &&
       expr.a.type === 'base' &&
       expr.b.type === 'base' &&
-      !(expr.a.text && expr.a.text.includes('[')) &&
-      !(expr.b.text && expr.b.text.includes('['));
+      !isStructuredBaseText(expr.a.text) &&
+      !isStructuredBaseText(expr.b.text);
     if (isFlattenedBaseProd) {
       finalCost = makeBaseExpr(rawMoves).cost;
     } else if (expr.type !== 'base' && rawMoves.length < expr.estMoves) {
@@ -1992,7 +2092,7 @@ export function buildGuideData(inputCube, options = {}) {
 
   candidates.sort((a, b) => a.totalAffectedPieces - b.totalAffectedPieces || a.cost - b.cost);
 
-  const { bestOrder: initialBestOrder, rankedOrders } = chooseBestStageOrder(
+  let { bestOrder: initialBestOrder, rankedOrders } = chooseBestStageOrder(
     naturalStageOrder,
     stageMeta,
     candidates,
@@ -2013,6 +2113,32 @@ export function buildGuideData(inputCube, options = {}) {
     baseLoopCount: harvested.length,
     synthesizedCount: survivors.length,
   };
+
+  // On-demand Shapespace MITM (Idea 1) + Generalized Stage Mini-Beam MITM (Idea 2):
+  // Fires ONLY when any stage has a long (>= 28m) primary algorithm. Runs fast
+  // shapespace-level MITM first to catch short non-decomposable bandaged algs
+  // (e.g. Unbandaged Big Block V2 60m -> 13m, 0x180000F5B20381 132m -> 14m), then
+  // runs the base-loop mini-beam MITM only on stages still >= 28m afterward.
+  if (
+    isDeep &&
+    rescueLongStageAlgs(guideOut, cube, decomp, basePool, {
+      serializeCandidate,
+      computeExtraParityBits,
+      packCornerTwists,
+    })
+  ) {
+    guideOut.candidates.sort(
+      (a, b) => a.totalAffectedPieces - b.totalAffectedPieces || a.cost - b.cost,
+    );
+    const reranked = chooseBestStageOrder(
+      naturalStageOrder,
+      stageMeta,
+      guideOut.candidates,
+      cornerPieces.length,
+    );
+    guideOut.defaultStageOrder = reranked.bestOrder;
+    rankedOrders = reranked.rankedOrders;
+  }
 
   // Exact 48-facelet ordered-BSGS stabilizer verification & targeted rescue:
   // On ~99.8% of cubes, the fast-ranked order already has zero stage-stabilizer gaps
@@ -2663,6 +2789,369 @@ function createPerm48Expander(autSymIds, easySetupMoves) {
   };
 
   return { easyMove1, permCache, getPerm48, expandPerms48 };
+}
+
+/**
+ * On-demand 2-phase rescue for any stage with a long (>= 28m) primary algorithm:
+ *   Phase 1 — Shapespace-level MITM (<= 12,000 (shape, state) nodes):
+ *     Leaves home shape and collides pairs at the exact same intermediate shape,
+ *     finding short non-decomposable bandaged algs (<= ~18m) directly.
+ *   Phase 2 — Generalized Stage Mini-Beam + MITM (<= 14,000 states):
+ *     Runs only on stages that still have a >= 28m primary alg after Phase 1,
+ *     finding deeper macro-loop orientation & stage-preserving cycles/swaps.
+ */
+function rescueLongStageAlgs(
+  guideOut,
+  cube,
+  decomp,
+  basePool,
+  { serializeCandidate, computeExtraParityBits, packCornerTwists },
+) {
+  const order = guideOut.defaultStageOrder;
+  if (!order || order.length === 0) return false;
+
+  const cubiesByStage = Object.fromEntries(order.map((gk) => [gk, []]));
+  for (let pi = 0; pi < decomp.pieces.length; pi++) {
+    const p = decomp.pieces[pi];
+    if (cubiesByStage[p.groupKey]) {
+      for (let ci = 0; ci < p.cubieIndices.length; ci++) {
+        cubiesByStage[p.groupKey].push(p.cubieIndices[ci]);
+      }
+    }
+  }
+
+  const findSlowTargets = () => {
+    const stages = curateStages(guideOut, order, { skipGroupClosure: true, skipExtras: true });
+    const out = [];
+    for (let k = 0; k < stages.length; k++) {
+      const s = stages[k];
+      const maxAlgLen = Math.max(0, ...s.algorithms.map((a) => a.rawMoves.length));
+      if (maxAlgLen < 28) continue;
+      const oriAlg = s.algorithms.find((a) => a.role === 'orientation');
+      const needOri =
+        (s.stageKey === 'edges' || s.stageKey === 'corners') &&
+        Boolean(oriAlg) &&
+        oriAlg.rawMoves.length >= 28;
+      const needGeneral =
+        s.algorithms.some((a) => a.role !== 'orientation' && a.rawMoves.length >= 28) ||
+        (s.stageKey !== 'edges' && s.stageKey !== 'corners' && maxAlgLen >= 28);
+      if (!needOri && !needGeneral) continue;
+
+      const earlierCubies = [];
+      for (let e = 0; e < k; e++) earlierCubies.push(...cubiesByStage[order[e]]);
+      const targetCubies = cubiesByStage[s.stageKey];
+      const laterCubies = [];
+      for (let l = k + 1; l < order.length; l++) laterCubies.push(...cubiesByStage[order[l]]);
+
+      out.push({
+        k,
+        stageKey: s.stageKey,
+        curLen: maxAlgLen,
+        needOri,
+        needGeneral,
+        isFinal: k === stages.length - 1,
+        earlierCubies,
+        targetCubies,
+        laterCubies,
+        bestBySlot: new Map(),
+      });
+    }
+    return out;
+  };
+
+  let targets = findSlowTargets();
+  if (targets.length === 0) return false;
+
+  const existingExprs = new Set(guideOut.candidates.map((c) => c.exprText));
+  let addedAny = false;
+
+  const testForTarget = (t, cs, moves) => {
+    const perm = cs.perm;
+    const rot = cs.rot;
+    for (let i = 0; i < t.earlierCubies.length; i++) {
+      const ci = t.earlierCubies[i];
+      if (perm[ci] !== ci || rot[ci] !== 0) return;
+    }
+    let permChanged = 0;
+    let ipCount = 0;
+    for (let i = 0; i < t.targetCubies.length; i++) {
+      const ci = t.targetCubies[i];
+      if (perm[ci] !== ci) permChanged++;
+      else if (rot[ci] !== 0) ipCount++;
+    }
+    if (permChanged === 0 && ipCount === 0) return;
+    if (!t.needGeneral && permChanged > 0) return;
+
+    let isPure = true;
+    for (let i = 0; i < t.laterCubies.length; i++) {
+      const ci = t.laterCubies[i];
+      if (perm[ci] !== ci || rot[ci] !== 0) {
+        isPure = false;
+        break;
+      }
+    }
+    if (t.isFinal && !isPure) return;
+
+    const rawOuter = simplifySequence(moves);
+    if (rawOuter.length === 0 || rawOuter.length >= t.curLen) return;
+
+    let slotKey;
+    if (permChanged === 0) {
+      slotKey = `ori:${ipCount}|${isPure ? 1 : 0}`;
+    } else {
+      const paTmp = analyzeCompactPieceState(cs, decomp);
+      const geTmp = paTmp.byGroup.get(t.stageKey);
+      if (!geTmp) return;
+      const roleTmp = classifyStageRole(geTmp);
+      if (roleTmp === 'multi-cycle' && geTmp.affectedCount > 4) return;
+      slotKey = `${roleTmp}:${geTmp.affectedCount}|${isPure ? 1 : 0}`;
+    }
+
+    const prev = t.bestBySlot.get(slotKey);
+    if (!prev || rawOuter.length < prev.len) {
+      t.bestBySlot.set(slotKey, { len: rawOuter.length, rawOuter, cs });
+    }
+  };
+
+  const commitTargetHits = (targetList) => {
+    let added = false;
+    for (let ti = 0; ti < targetList.length; ti++) {
+      for (const hit of targetList[ti].bestBySlot.values()) {
+        const expr = makeBaseExpr(hit.rawOuter);
+        const pa = analyzeCompactPieceState(hit.cs, decomp);
+        if (pa.isIdentity) continue;
+        const serialized = serializeCandidate(
+          expr,
+          hit.cs,
+          pa,
+          computeExtraParityBits(hit.cs),
+          pa.byGroup.get('corners')?.affectedCount ? packCornerTwists(hit.cs) : 0,
+        );
+        if (!serialized || existingExprs.has(serialized.exprText)) continue;
+        existingExprs.add(serialized.exprText);
+        guideOut.candidates.push(serialized);
+        added = true;
+        addedAny = true;
+      }
+    }
+    return added;
+  };
+
+  const ensureInv = (e) => {
+    if (!e.inv) {
+      e.inv = invertCompact(e.state);
+      e.invMoves = invertSequence(e.moves);
+    }
+  };
+
+  const runMitmOnPool = (poolArr, targetList, includeShape, shapeCounts = null) => {
+    const runBucket = (t, includeTargetPerm, fixLater, maxBucket) => {
+      const map = new Map();
+      for (let i = 0; i < poolArr.length; i++) {
+        const e = poolArr[i];
+        if (includeShape && shapeCounts && shapeCounts[e.shapeId] < 2) continue;
+        const st = e.state;
+        let sig = includeShape ? `${e.shapeId}|` : '';
+        for (let j = 0; j < t.earlierCubies.length; j++) {
+          const ci = t.earlierCubies[j];
+          sig += `${st.perm[ci]}:${st.rot[ci]},`;
+        }
+        if (fixLater) {
+          sig += '|';
+          for (let j = 0; j < t.laterCubies.length; j++) {
+            const ci = t.laterCubies[j];
+            sig += `${st.perm[ci]}:${st.rot[ci]},`;
+          }
+        }
+        if (includeTargetPerm) {
+          sig += '|';
+          for (let j = 0; j < t.targetCubies.length; j++) {
+            sig += `${st.perm[t.targetCubies[j]]},`;
+          }
+        }
+
+        let arr = map.get(sig);
+        if (!arr) {
+          arr = [];
+          map.set(sig, arr);
+        }
+        for (let j = 0; j < arr.length; j++) {
+          const other = arr[j];
+          if (e.len + other.len >= t.curLen + 6) continue;
+          ensureInv(other);
+          testForTarget(t, composeCompact(e.state, other.inv), [...e.moves, ...other.invMoves]);
+        }
+        if (arr.length < maxBucket) arr.push(e);
+      }
+    };
+
+    for (let ti = 0; ti < targetList.length; ti++) {
+      const t = targetList[ti];
+      if (t.needOri) {
+        runBucket(t, true, false, 10);
+        if (!t.isFinal && t.laterCubies.length > 0) runBucket(t, true, true, 8);
+      }
+      if (t.needGeneral) {
+        runBucket(t, false, false, 10);
+        if (!t.isFinal && t.laterCubies.length > 0) runBucket(t, false, true, 8);
+      }
+    }
+  };
+
+  // --- Phase 1: Fast Shapespace-level MITM (<= 12,000 (shape, state) nodes, depth <= 9) ---
+  {
+    const MAX_SS_STATES = 12_000;
+    const idKey = serializeCompact(COMPACT_IDENTITY);
+    const shapeMetaByBig = new Map([[cube, { id: 0, seen: new Set([idKey]) }]]);
+    const shapeCounts = [1];
+    const ssPool = [
+      {
+        shape: cube,
+        shapeId: 0,
+        state: COMPACT_IDENTITY,
+        moves: [],
+        len: 0,
+        lastFace: null,
+        inv: null,
+        invMoves: null,
+      },
+    ];
+
+    for (let h = 0; h < ssPool.length && ssPool.length < MAX_SS_STATES; h++) {
+      const node = ssPool[h];
+      if (node.len >= 9) break;
+      const forb = node.lastFace !== null ? CANONICAL_FORBIDDEN_AFTER[node.lastFace] : undefined;
+      for (let fi = 0; fi < FACES.length; fi++) {
+        const face = FACES[fi];
+        if (face === node.lastFace || face === forb) continue;
+        if ((node.shape & BLOCKERS[face]) !== 0n) continue;
+        let ns = node.shape;
+        const turns = OUTER_FACE_TURNS[fi];
+        for (let ti = 0; ti < 3; ti++) {
+          ns = applyQuarterTurn(ns, face);
+          const ft = turns[ti];
+          const nst = composeCompact(node.state, ft.st);
+          const stKey = serializeCompact(nst);
+          let sm = shapeMetaByBig.get(ns);
+          if (!sm) {
+            const id = shapeCounts.length;
+            shapeCounts.push(0);
+            sm = { id, seen: new Set() };
+            shapeMetaByBig.set(ns, sm);
+          }
+          if (sm.seen.has(stKey)) continue;
+          sm.seen.add(stKey);
+          shapeCounts[sm.id]++;
+          const nm = [...node.moves, ft.mv];
+          ssPool.push({
+            shape: ns,
+            shapeId: sm.id,
+            state: nst,
+            moves: nm,
+            len: node.len + 1,
+            lastFace: face,
+            inv: null,
+            invMoves: null,
+          });
+          if (ns === cube) {
+            for (let k = 0; k < targets.length; k++) testForTarget(targets[k], nst, nm);
+          }
+          if (ssPool.length >= MAX_SS_STATES) break;
+        }
+        if (ssPool.length >= MAX_SS_STATES) break;
+      }
+    }
+
+    runMitmOnPool(ssPool, targets, true, shapeCounts);
+    if (commitTargetHits(targets)) {
+      // Synergy re-check: skip Phase 2 completely on any stage already shortened < 28m!
+      targets = findSlowTargets();
+      if (targets.length === 0) return true;
+    }
+  }
+
+  // --- Phase 2: Generalized Stage Mini-Beam + MITM on remaining slow stages ---
+  const gens = [];
+  const genSeen = new Set();
+  const addGen = (outerMoves, st) => {
+    const simp = simplifySequence(outerMoves);
+    if (simp.length === 0 || simp.length > 36) return;
+    if (!areCompactCentersHome(st)) return;
+    const key = serializeCompact(st);
+    if (genSeen.has(key)) return;
+    genSeen.add(key);
+    gens.push({ moves: simp, state: st });
+  };
+
+  const nonSliceBase = basePool
+    .filter((b) => !b.isSliceBase)
+    .sort((a, b) => a.moves.length - b.moves.length || a.affectedCubies - b.affectedCubies);
+  for (let i = 0; i < Math.min(nonSliceBase.length, 16); i++) {
+    const b = nonSliceBase[i];
+    const outer = expandSlicesToOuterMoves(b.moves).moves;
+    addGen(outer, b.state);
+    addGen(invertSequence(outer), b.invState);
+  }
+  if (gens.length < 24) {
+    const shortCands = guideOut.candidates
+      .filter((c) => c.rawMoves.length <= 32)
+      .sort((a, b) => a.rawMoves.length - b.rawMoves.length)
+      .slice(0, 12);
+    for (let i = 0; i < shortCands.length && gens.length < 26; i++) {
+      const outer = expandSlicesToOuterMoves(shortCands[i].rawMoves).moves;
+      const st = getCompactStateAfterMoves(outer);
+      addGen(outer, st);
+      if (gens.length < 26) addGen(invertSequence(outer), invertCompact(st));
+    }
+  }
+  if (gens.length === 0) return addedAny;
+  gens.sort((a, b) => a.moves.length - b.moves.length);
+  const expandGens = gens.slice(0, 22);
+
+  const MAX_POOL = 14_000;
+  const MAX_EXPAND = 1_800;
+  const MAX_BUCKET_LEN = 80;
+  const statePool = new Map();
+  const buckets = Array.from({ length: MAX_BUCKET_LEN }, () => []);
+
+  const pushBeam = (state, moves) => {
+    const simp = simplifySequence(moves);
+    const len = simp.length;
+    if (len >= MAX_BUCKET_LEN) return;
+    const key = serializeCompact(state);
+    const prev = statePool.get(key);
+    if (prev && prev.len <= len) return;
+    if (!prev && statePool.size >= MAX_POOL) return;
+    const entry = { key, state, moves: simp, len, inv: null, invMoves: null };
+    statePool.set(key, entry);
+    buckets[len].push(entry);
+    if (len > 0) {
+      for (let ti = 0; ti < targets.length; ti++) {
+        testForTarget(targets[ti], state, simp);
+      }
+    }
+  };
+
+  pushBeam(COMPACT_IDENTITY, []);
+  let expanded = 0;
+  for (let len = 0; len < MAX_BUCKET_LEN && expanded < MAX_EXPAND && statePool.size < MAX_POOL; len++) {
+    const b = buckets[len];
+    for (let i = 0; i < b.length && expanded < MAX_EXPAND && statePool.size < MAX_POOL; i++) {
+      const node = b[i];
+      if (statePool.get(node.key) !== node) continue;
+      expanded++;
+      for (let gi = 0; gi < expandGens.length; gi++) {
+        const g = expandGens[gi];
+        pushBeam(composeCompact(node.state, g.state), [...node.moves, ...g.moves]);
+      }
+    }
+  }
+
+  const poolArr = Array.from(statePool.values()).sort((a, b) => a.len - b.len);
+  runMitmOnPool(poolArr, targets, false);
+  commitTargetHits(targets);
+
+  return addedAny;
 }
 
 /**

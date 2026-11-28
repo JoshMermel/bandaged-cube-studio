@@ -526,6 +526,25 @@ test('chooseBestStageOrder evaluates all permutations for guide compactness (Lio
     mitmMaxRaw <= 35,
     `0x20180180C00806 should have concise rescued algorithms (<= 35m), got max ${mitmMaxRaw}m`,
   );
+
+  // On-demand orientation rescue should find concise depth-3/4 & MITM flips/twists
+  const gTriple = buildGuideData(0x10018085a005adn);
+  const tStages = curateStages(gTriple, gTriple.defaultStageOrder);
+  const tEdgeFlip = tStages.find((s) => s.stageKey === 'edges').algorithms.find((a) => a.tag === 'flip');
+  const tCornerTwist = tStages.find((s) => s.stageKey === 'corners').algorithms.find((a) => a.tag === 'twist');
+  assert.ok(tEdgeFlip && tEdgeFlip.rawMoves.length <= 18, `Triple Block edge flip should be <= 18m, got ${tEdgeFlip?.rawMoves.length}m`);
+  assert.ok(tCornerTwist && tCornerTwist.rawMoves.length <= 24, `Triple Block corner twist should be <= 24m, got ${tCornerTwist?.rawMoves.length}m`);
+
+  const gB42 = buildGuideData(0xb4200c63n);
+  const b42Corners = curateStages(gB42, gB42.defaultStageOrder).find((s) => s.stageKey === 'corners');
+  const b42Twist = b42Corners.algorithms.find((a) => a.tag === 'twist');
+  assert.ok(b42Twist && b42Twist.rawMoves.length <= 12, `0xB4200C63 corner twist should be <= 12m, got ${b42Twist?.rawMoves.length}m`);
+
+  // Shapespace MITM should find non-decomposable short bandaged algs (0x180000F5B20381 132m -> 14m)
+  const gSS = buildGuideData(0x180000f5b20381n);
+  const ssEdges = curateStages(gSS, gSS.defaultStageOrder).find((s) => s.stageKey === 'edges');
+  const ssCyc = ssEdges.algorithms.find((a) => a.tag === '3-cycle');
+  assert.ok(ssCyc && ssCyc.rawMoves.length <= 20, `0x180000F5B20381 edge 3-cycle should be <= 20m, got ${ssCyc?.rawMoves.length}m`);
 });
 
 test('buildGuideData silently canonicalizes non-canonical inputs with implied bonds', () => {
