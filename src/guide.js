@@ -705,6 +705,14 @@ function invertExprText(expr) {
   return formatInvertedExprText(expr);
 }
 
+function unexpandedExprMoves(expr) {
+  if (expr.type === 'base') return expr.moves.length;
+  if (expr.type === 'power') return unexpandedExprMoves(expr.inner) * expr.k;
+  if (expr.type === 'comm') return 2 * (unexpandedExprMoves(expr.a) + unexpandedExprMoves(expr.b));
+  if (expr.type === 'product') return unexpandedExprMoves(expr.a) + unexpandedExprMoves(expr.b);
+  return expr.estMoves;
+}
+
 export function expandExprMoves(expr) {
   if (expr.type === 'base') {
     return expr.moves.slice();
@@ -2042,10 +2050,12 @@ export function buildGuideData(inputCube, options = {}) {
       groupEffects[gk] = geOut;
     }
 
-    const exprText = formatExprText(expr);
     // Credit actual seam cancellations and slice folds on synthesized expressions so e.g.
     // a 40m cancelled commutator isn't tied with a 56m uncancelled one of the same estMoves,
-    // and plain flattened base·base products score identically to base sequences.
+    // and pre-expand heavily-cancelling structured expressions (like [S:C1] [S:C2] where
+    // shared setups cancel out at the seam) so solvers aren't shown 18 written moves for a
+    // 13-move algorithm.
+    let displayExpr = expr;
     let finalCost = expr.cost;
     const isFlattenedBaseProd =
       expr.type === 'product' &&
@@ -2054,20 +2064,49 @@ export function buildGuideData(inputCube, options = {}) {
       !isStructuredBaseText(expr.a.text) &&
       !isStructuredBaseText(expr.b.text);
     if (isFlattenedBaseProd) {
-      finalCost = makeBaseExpr(rawMoves).cost;
-    } else if (expr.type !== 'base' && rawMoves.length < expr.estMoves) {
-      const rate = expr.type === 'power' ? 0.3 : 0.14;
-      finalCost = Math.max(
-        10 + rawMoves.length * 0.5,
-        expr.cost - (expr.estMoves - rawMoves.length) * rate,
-      );
+      displayExpr = makeBaseExpr(rawMoves);
+      finalCost = displayExpr.cost;
+    } else if (expr.type !== 'base') {
+      if (rawMoves.length < expr.estMoves) {
+        const rate = expr.type === 'power' ? 0.3 : 0.14;
+        finalCost = Math.max(
+          10 + rawMoves.length * 0.5,
+          expr.cost - (expr.estMoves - rawMoves.length) * rate,
+        );
+      }
+      const writtenLen = unexpandedExprMoves(expr);
+      const cancel = writtenLen - rawMoves.length;
+      if (cancel >= 2) {
+        let shouldPreExpand = false;
+        let flatCandidate = null;
+        if (expr.type === 'product') {
+          shouldPreExpand = cancel >= 4 || rawMoves.length <= 16;
+        } else if (expr.type === 'power' && cancel >= 6) {
+          flatCandidate = makeBaseExpr(rawMoves);
+          shouldPreExpand =
+            flatCandidate.text.includes('×') ||
+            (rawMoves.length <= 18 && cancel / writtenLen >= 0.35);
+        } else if (
+          expr.type === 'comm' &&
+          rawMoves.length <= 16 &&
+          cancel >= 6 &&
+          cancel / writtenLen >= 0.3
+        ) {
+          shouldPreExpand = true;
+        }
+        if (shouldPreExpand) {
+          displayExpr = flatCandidate || makeBaseExpr(rawMoves);
+          finalCost = Math.min(finalCost, displayExpr.cost);
+        }
+      }
     }
 
+    const exprText = formatExprText(displayExpr);
     return {
       exprText,
-      invExprText: isSelfInverse ? null : formatInvertedExprText(expr),
+      invExprText: isSelfInverse ? null : formatInvertedExprText(displayExpr),
       isSelfInverse,
-      exprType: expr.type,
+      exprType: displayExpr.type,
       cost: finalCost,
       rawMoves,
       totalAffectedPieces: pa.totalAffectedPieces,

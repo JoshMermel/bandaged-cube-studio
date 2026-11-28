@@ -545,6 +545,17 @@ test('chooseBestStageOrder evaluates all permutations for guide compactness (Lio
   const ssEdges = curateStages(gSS, gSS.defaultStageOrder).find((s) => s.stageKey === 'edges');
   const ssCyc = ssEdges.algorithms.find((a) => a.tag === '3-cycle');
   assert.ok(ssCyc && ssCyc.rawMoves.length <= 20, `0x180000F5B20381 edge 3-cycle should be <= 20m, got ${ssCyc?.rawMoves.length}m`);
+
+  // Heavily-cancelling conjugate products (e.g. 0x28000000c14) should pre-expand cleanly
+  const gCancel = buildGuideData(0x28000000c14n);
+  const cancelStages = curateStages(gCancel, gCancel.defaultStageOrder);
+  const b211 = cancelStages.find((s) => s.stageKey === 'block:2×1×1:1C1E0M');
+  const dswap211 = b211.algorithms.find((a) => a.tag === '2+2 swap');
+  assert.ok(dswap211 && dswap211.rawMoves.length <= 13);
+  assert.ok(
+    !dswap211.exprText.includes('] ['),
+    `Heavily-cancelling conjugate product should pre-expand, got ${dswap211.exprText}`,
+  );
 });
 
 test('buildGuideData silently canonicalizes non-canonical inputs with implied bonds', () => {
