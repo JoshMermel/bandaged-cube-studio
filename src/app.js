@@ -708,7 +708,8 @@ document.addEventListener('DOMContentLoaded', () => {
           }
 
           let twz = null;
-          if (!alg.isSelfInverse && alg.invExprText) {
+          const isStageSelfInverse = alg.isSelfInverse || Boolean(stageGe?.isSelfInverse);
+          if (!isStageSelfInverse && alg.invExprText) {
             const invertBtn = document.createElement('button');
             invertBtn.type = 'button';
             invertBtn.className = 'btn-link';

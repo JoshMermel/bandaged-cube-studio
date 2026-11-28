@@ -462,6 +462,19 @@ test('0x30500000140000 ranks shorter 36m corner twist first, avoids duplicate mo
     corners.algorithms[0].headline,
     '2-corner twist invHeadline should flip ↻ and ↺',
   );
+  // Stage 1 (180° 3x1x1 block orient) and Stage 2 (2+2 block swap) are stage-self-inverse
+  const block3Stage = stages.find((s) => s.stageKey.startsWith('block:3×1×1'));
+  assert.equal(
+    block3Stage.algorithms[0].groupEffects[block3Stage.stageKey].isSelfInverse,
+    true,
+    '180° 3x1x1 block reorientation should be marked stage-self-inverse',
+  );
+  const block2Stage = stages.find((s) => s.stageKey.startsWith('block:2×1×1'));
+  assert.equal(
+    block2Stage.algorithms[0].groupEffects[block2Stage.stageKey].isSelfInverse,
+    true,
+    '2+2 block swap should be marked stage-self-inverse even when later stages are order > 2',
+  );
   // 2+2 edge swap should be self-inverse
   const edges = stages.find((s) => s.stageKey === 'edges');
   const dswap = edges.algorithms.find((a) => a.tag === '2+2 swap');

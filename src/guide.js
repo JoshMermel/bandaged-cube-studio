@@ -1828,14 +1828,40 @@ export function buildGuideData(cube, options = {}) {
     const rawMoves = expandExprMoves(entry.expr);
     if (rawMoves.length === 0) continue;
 
+    const invState = invertCompact(entry.state);
+    const isSelfInverse = serializeCompact(entry.state) === serializeCompact(invState);
+
     // Serialize per-group summary cleanly
     const groupEffects = {};
     for (const [gk, g] of entry.pa.byGroup.entries()) {
       if (g.affectedCount === 0) continue;
+      let groupSelfInverse = isSelfInverse;
+      if (!groupSelfInverse) {
+        groupSelfInverse = true;
+        const checkPiece = (p) => {
+          const idxs = p.cubieIndices;
+          for (let k = 0; k < idxs.length; k++) {
+            const ci = idxs[k];
+            if (
+              entry.state.perm[ci] !== invState.perm[ci] ||
+              entry.state.rot[ci] !== invState.rot[ci]
+            ) {
+              groupSelfInverse = false;
+              return;
+            }
+          }
+        };
+        for (let c = 0; c < g.cycles.length && groupSelfInverse; c++) {
+          const ch = g.cycles[c];
+          for (let j = 0; j < ch.length && groupSelfInverse; j++) checkPiece(ch[j]);
+        }
+        for (let j = 0; j < g.inPlace.length && groupSelfInverse; j++) checkPiece(g.inPlace[j]);
+      }
       const geOut = {
         cycles: g.cycles.map((ch) => ch.map((p) => p.name)),
         inPlace: g.inPlace.map((p) => p.name),
         affectedCount: g.affectedCount,
+        isSelfInverse: groupSelfInverse,
       };
       if (gk === 'corners' && g.inPlace.length > 0) {
         geOut.inPlaceTwists = g.inPlace.map((p) => {
@@ -1845,9 +1871,6 @@ export function buildGuideData(cube, options = {}) {
       }
       groupEffects[gk] = geOut;
     }
-
-    const isSelfInverse =
-      serializeCompact(entry.state) === serializeCompact(invertCompact(entry.state));
 
     candidates.push({
       exprText: formatExprText(entry.expr),
@@ -2380,7 +2403,8 @@ function describeStageAlgorithm(candidate, stageKey, stageMeta, laterStageKeys) 
   const meta = stageMeta[stageKey];
   const ge = candidate.groupEffects[stageKey];
   const headline = formatStageHeadline(ge, meta, false);
-  const invHeadline = candidate.isSelfInverse ? headline : formatStageHeadline(ge, meta, true);
+  const isStageSelfInverse = candidate.isSelfInverse || Boolean(ge.isSelfInverse);
+  const invHeadline = isStageSelfInverse ? headline : formatStageHeadline(ge, meta, true);
 
   // Note any later-stage side effects clearly
   const sideEffects = [];
