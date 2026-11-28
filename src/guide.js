@@ -571,10 +571,7 @@ function formatInvertedExprText(expr) {
 }
 
 function invertExprText(expr) {
-  if (expr.type === 'base') {
-    return simplifySequence(invertSequence(expr.moves)).join(' ');
-  }
-  return `(${formatExprText(expr)})'`;
+  return formatInvertedExprText(expr);
 }
 
 export function expandExprMoves(expr) {
