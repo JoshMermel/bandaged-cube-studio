@@ -111,20 +111,6 @@ code {
   color: #ffffff;
 }
 
-.preset-bar {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  gap: 0.35rem 0.6rem;
-  font-size: 0.78rem;
-  color: var(--muted);
-}
-
-.preset-bar[hidden] {
-  display: none;
-}
-
 .turn-chip.is-wide {
   width: 34px;
 }
@@ -135,11 +121,6 @@ code {
   align-self: center;
   background: var(--border);
   margin: 0 0.12rem;
-}
-
-.face-label-4 {
-  font-size: 13px;
-  opacity: 0.48;
 }
 
 /* Shared Solved Puzzle Section */
@@ -217,6 +198,11 @@ code {
   display: flex;
   justify-content: center;
   align-items: center;
+}
+
+.solved-3d-host canvas {
+  max-width: 100%;
+  height: auto;
 }
 
 .setup-hint {
@@ -598,6 +584,16 @@ code {
   touch-action: none;
 }
 
+.cube3d-canvas.is-4x4 {
+  height: 260px;
+}
+
+@media (max-width: 620px) {
+  .cube3d-canvas.is-4x4 {
+    height: 215px;
+  }
+}
+
 .cube3d-canvas.is-dragging,
 .cube3d-mini-canvas.is-dragging {
   cursor: grabbing;
@@ -788,8 +784,17 @@ code {
   align-items: center;
 }
 
+.guide-alg-item.is-4x4 {
+  grid-template-columns: 224px minmax(0, 1fr);
+}
+
+.guide-alg-item.is-4x4 .cube3d-mini-canvas {
+  padding: 8px 12px;
+}
+
 @media (max-width: 620px) {
-  .guide-alg-item {
+  .guide-alg-item,
+  .guide-alg-item.is-4x4 {
     grid-template-columns: 1fr;
   }
 }

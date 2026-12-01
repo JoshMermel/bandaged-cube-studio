@@ -108,16 +108,65 @@ function describeBlockShape4(coords) {
   return `${count}-cubie`;
 }
 
+function axisExtent4(min, max, posUpper, negUpper, posLower, negLower) {
+  if (min === max) {
+    if (min === 3) return { kind: 'outer', text: posUpper };
+    if (min === -3) return { kind: 'outer', text: negUpper };
+    return { kind: 'inner', text: min > 0 ? posLower : negLower };
+  }
+  if (min === 1 && max === 3) return { kind: 'half', text: posUpper };
+  if (min === -3 && max === -1) return { kind: 'half', text: negUpper };
+  if (min === -1 && max === 1) return { kind: 'mid', text: '' };
+  if (min === -1 && max === 3) return { kind: 'three', text: posUpper };
+  if (min === -3 && max === 1) return { kind: 'three', text: negUpper };
+  return { kind: 'full', text: '' };
+}
+
 function describePieceLocation4(coords) {
-  // Prefer corners, then wings, then centers for concise block naming
+  let minX = 4, maxX = -4, minY = 4, maxY = -4, minZ = 4, maxZ = -4;
+  for (let i = 0; i < coords.length; i++) {
+    const [x, y, z] = coords[i];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+
+  const axes = [
+    axisExtent4(minY, maxY, 'U', 'D', 'u', 'd'),
+    axisExtent4(minZ, maxZ, 'F', 'B', 'f', 'b'),
+    axisExtent4(minX, maxX, 'R', 'L', 'r', 'l'),
+  ];
+
+  const outer = axes.filter((a) => a.kind === 'outer').map((a) => a.text).join('');
+  const nonOuter = axes.filter((a) => a.kind !== 'outer');
+  const detail = nonOuter.map((a) => a.text).join('');
+
+  if (outer.length === 2) {
+    // Lies along a single cube edge (e.g. UF wings, UF-R corner+wing, UF full)
+    if (detail) return `${outer}-${detail}`;
+    return nonOuter[0].kind === 'full' ? `${outer} edge` : outer;
+  }
+  if (outer.length === 1) {
+    // Lies flat on a single outer face (e.g. U center, U-FR, D-B, U face)
+    if (detail) return `${outer}-${detail}`;
+    if (nonOuter.every((a) => a.kind === 'mid')) return `${outer} center`;
+    if (nonOuter.every((a) => a.kind === 'full')) return `${outer} face`;
+    return `${outer} slab`;
+  }
+
+  // 3D block spanning multiple layers (e.g. UFR 2x2x2 octant, BL 2x2x4 column)
+  if (detail) return detail;
+
+  // Fallback for full-cube-spanning irregular blocks: use primary anchor cubie
   const ranked = coords.map((c) => {
     const idx = CUBIE_INDEX_BY_KEY_4.get(posKey3(c));
     return { kind: CUBIE_KIND_CODE_4[idx], name: cubieSlotName4(c) };
   });
   ranked.sort((a, b) => a.kind - b.kind || a.name.localeCompare(b.name));
-  const names = ranked.map((r) => r.name);
-  if (names.length <= 2) return names.join('+');
-  return `${names[0]}..${names[names.length - 1]}`;
+  return `${ranked[0].name} block`;
 }
 
 const CUBIE_DIRS_4 = Object.freeze([
@@ -242,6 +291,52 @@ export function decomposeBandagedPieces4(cube) {
       for (let i = 0; i < cubieIndices.length; i++) {
         pieceByCubieIdx[cubieIndices[i]] = piece;
       }
+    }
+  }
+
+  // Guarantee strictly unique names across all pieces (important for asymmetric
+  // blocks sharing a face/octant, and required for 1-to-1 symmetry mapping).
+  const byName = new Map();
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    let list = byName.get(p.name);
+    if (!list) {
+      list = [];
+      byName.set(p.name, list);
+    }
+    list.push(p);
+  }
+  const usedNames = new Set(byName.keys());
+  for (const [baseName, list] of byName.entries()) {
+    if (list.length <= 1) continue;
+    // Try disambiguating by shape first if shapes differ within the colliding group
+    const distinctShapes = new Set(list.map((p) => p.shape));
+    if (distinctShapes.size === list.length) {
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        const cand = p.kind === 'block' ? `${baseName} [${p.shape}]` : baseName;
+        if (!usedNames.has(cand)) {
+          p.name = cand;
+          usedNames.add(cand);
+          continue;
+        }
+        const fallback = `${baseName} (${SOLVED_CUBIES_4[p.anchorCubieIdx].name})`;
+        p.name = fallback;
+        usedNames.add(fallback);
+      }
+      continue;
+    }
+    // Otherwise disambiguate with each component's unique anchor cubie slot
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (p.kind !== 'block') continue;
+      let cand = `${baseName} (${SOLVED_CUBIES_4[p.anchorCubieIdx].name})`;
+      let suffix = 2;
+      while (usedNames.has(cand)) {
+        cand = `${baseName} (${SOLVED_CUBIES_4[p.anchorCubieIdx].name}#${suffix++})`;
+      }
+      p.name = cand;
+      usedNames.add(cand);
     }
   }
 
@@ -1457,7 +1552,7 @@ export function curateStages4(guideData, stageOrder, options = {}) {
       noteParts.push('Same-color center swaps are treated as solved (standard 4×4×4 color equivalence).');
     }
     if (meta.stuckNames && meta.stuckNames.length > 0) {
-      noteParts.push(`Immovable: ${meta.stuckNames.join(', ')}.`);
+      noteParts.push(`Fixed in place: ${meta.stuckNames.join(', ')}.`);
     }
 
     stages.push({
@@ -1498,19 +1593,68 @@ export function curateStages4(guideData, stageOrder, options = {}) {
         suffixBSGS.addGenerators(expander(alg.perm72));
       }
 
+      const meta = stageMeta[stage.stageKey];
+      const easyMap = meta?.easyClassByName || {};
+      const coveredClasses = new Set();
+      const recordAlgClasses = (alg) => {
+        const ge = alg.groupEffects?.[stage.stageKey];
+        if (!ge) return;
+        for (let ci = 0; ci < ge.cycles.length; ci++) {
+          const cyc = ge.cycles[ci];
+          for (let j = 0; j < cyc.length; j++) coveredClasses.add(easyMap[cyc[j]] ?? cyc[j]);
+        }
+        for (let j = 0; j < ge.inPlace.length; j++) {
+          coveredClasses.add(easyMap[ge.inPlace[j]] ?? ge.inPlace[j]);
+        }
+      };
+      for (let i = 0; i < stage.algorithms.length; i++) {
+        recordAlgClasses(stage.algorithms[i]);
+      }
+
+      const countNewClasses = (cand) => {
+        const ge = cand.groupEffects?.[stage.stageKey];
+        if (!ge) return 0;
+        const fresh = new Set();
+        for (let ci = 0; ci < ge.cycles.length; ci++) {
+          const cyc = ge.cycles[ci];
+          for (let j = 0; j < cyc.length; j++) {
+            const cls = easyMap[cyc[j]] ?? cyc[j];
+            if (!coveredClasses.has(cls)) fresh.add(cls);
+          }
+        }
+        for (let j = 0; j < ge.inPlace.length; j++) {
+          const cls = easyMap[ge.inPlace[j]] ?? ge.inPlace[j];
+          if (!coveredClasses.has(cls)) fresh.add(cls);
+        }
+        return fresh.size;
+      };
+
       let added = 0;
+      while (added < 6) {
+        let bestCand = null;
+        let bestScore = Infinity;
+        for (let i = 0; i < stage.eligiblePool.length; i++) {
+          const cand = stage.eligiblePool[i];
+          if (addedKeys.has(cand.exprText)) continue;
+          if (suffixBSGS.contains(cand.perm72)) continue;
+          const fresh = countNewClasses(cand);
+          const score = cand.cost / (1 + fresh * 1.5);
+          if (score < bestScore) {
+            bestScore = score;
+            bestCand = cand;
+          }
+        }
+        if (!bestCand) break;
+        stage.algorithms.push(bestCand);
+        addedKeys.add(bestCand.exprText);
+        suffixBSGS.addGenerators(expander(bestCand.perm72));
+        recordAlgClasses(bestCand);
+        added++;
+      }
+
       let missing = 0;
       for (let i = 0; i < stage.eligiblePool.length; i++) {
-        const cand = stage.eligiblePool[i];
-        if (suffixBSGS.contains(cand.perm72)) continue;
-        if (added < 6 && !addedKeys.has(cand.exprText)) {
-          stage.algorithms.push(cand);
-          addedKeys.add(cand.exprText);
-          suffixBSGS.addGenerators(expander(cand.perm72));
-          added++;
-        } else {
-          missing++;
-        }
+        if (!suffixBSGS.contains(stage.eligiblePool[i].perm72)) missing++;
       }
       stage.bsgsMissing = missing;
     }

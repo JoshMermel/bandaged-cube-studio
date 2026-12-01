@@ -39,7 +39,7 @@ const FACE_BASES = Object.freeze([
 
 const DEFAULT_YAW = -0.62;
 const DEFAULT_PITCH = 0.48;
-const CAMERA_DIST = 9.7; // scales [-2,+2]^3 to match 3x3x3 visual size
+const CAMERA_DIST = 9.4; // generous framing for [-2,+2]^3 without clipping corners
 
 function dot(a, b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];

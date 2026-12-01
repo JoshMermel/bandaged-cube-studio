@@ -36,16 +36,13 @@ import {
 
 import {
   CUTS_4,
-  bondBetweenCubies4,
   canDoTurn4,
   doTurn4,
   formatCubeHex4,
   getUnblockedCuts4,
   invertSequence4,
-  isVisibleCubie4,
   parseCubeHex4,
   popcount4,
-  setBit4,
   simplifySequence4,
   twizzleUrl4,
 } from './4x4/cube4.js';
@@ -69,58 +66,6 @@ import {
 
 const EXPLORER_MAX_STATES = 500;
 
-function bondBox4(xs, ys, zs) {
-  let cube = 0n;
-  const coords = [];
-  for (const x of xs) {
-    for (const y of ys) {
-      for (const z of zs) {
-        if (isVisibleCubie4(x, y, z)) coords.push([x, y, z]);
-      }
-    }
-  }
-  for (let i = 0; i < coords.length; i++) {
-    for (let j = i + 1; j < coords.length; j++) {
-      const b = bondBetweenCubies4(coords[i], coords[j]);
-      if (b >= 0) cube = setBit4(cube, b, true);
-    }
-  }
-  return cube;
-}
-
-const PRESETS_4X4 = Object.freeze([
-  {
-    name: 'Ai Cube',
-    cube:
-      bondBox4([1, 3], [1, 3], [1, 3]) |
-      bondBox4([-3, -1], [1, 3], [-3, -1]) |
-      bondBox4([-3, -1], [-3, -1], [1, 3]) |
-      bondBox4([1, 3], [-3, -1], [-3, -1]),
-  },
-  {
-    name: 'Fuse (2×2×2)',
-    cube: bondBox4([-3, -1], [-3, -1], [-3, -1]),
-  },
-  {
-    name: 'Fused Centers',
-    cube:
-      bondBox4([3], [-1, 1], [-1, 1]) |
-      bondBox4([-3], [-1, 1], [-1, 1]) |
-      bondBox4([-1, 1], [3], [-1, 1]) |
-      bondBox4([-1, 1], [-3], [-1, 1]) |
-      bondBox4([-1, 1], [-1, 1], [3]) |
-      bondBox4([-1, 1], [-1, 1], [-3]),
-  },
-  {
-    name: '4 Slabs',
-    cube:
-      bondBox4([-3, -1], [-3, -1], [-3]) |
-      bondBox4([1, 3], [-3, -1], [-3]) |
-      bondBox4([-3, -1], [1, 3], [3]) |
-      bondBox4([1, 3], [1, 3], [3]),
-  },
-]);
-
 const PUZZLES = {
   '3x3': {
     id: '3x3',
@@ -132,7 +77,6 @@ const PUZZLES = {
       'Click seams on the net to bandage adjacent pieces, click centers to lock them to the core, or paste a hex code. Both tools below automatically use this solved shape.',
     footerNotationHtml:
       'Face buttons below a net apply CW turns (<code>Shift+click</code> or right-click for CCW). Notation: <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times, <code>M/E/S</code> = middle slices, <code>↻</code>/<code>↺</code> = CW/CCW corner twist.',
-    presets: [],
     canDoTurn,
     doTurn,
     formatCubeHex,
@@ -168,7 +112,6 @@ const PUZZLES = {
       'Click seams on the 4×4 net to bandage adjacent pieces, or paste a 108-bit hex code. Both tools below automatically use this solved shape.',
     footerNotationHtml:
       'Cut buttons below a net apply CW turns (<code>Shift+click</code> or right-click for CCW). Notation: <code>Rw/Uw/Fw</code> = 2-layer wide turns, <code>2R/2L/2U/2D/2F/2B</code> = inner single slices, <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times.',
-    presets: PRESETS_4X4,
     canDoTurn: canDoTurn4,
     doTurn: doTurn4,
     formatCubeHex: formatCubeHex4,
@@ -560,8 +503,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const puzzleBtn3 = document.getElementById('puzzle-btn-3x3');
   const puzzleBtn4 = document.getElementById('puzzle-btn-4x4');
   const setupHintEl = document.getElementById('setup-hint');
-  const presetsEl = document.getElementById('solved-presets');
   const footerNotationEl = document.getElementById('footer-notation');
+  const csCanvasEl = document.getElementById('cs-canvas');
 
   // --- Shared Solved Puzzle Editor ---
   const solvedHexBadge = document.getElementById('solved-hex-badge');
@@ -570,29 +513,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const solvedToggleBtn = document.getElementById('solved-toggle-btn');
   const solvedEditorEl = document.getElementById('solved-editor');
   const solved3dHost = document.getElementById('solved-3d-host');
-
-  function renderPresets() {
-    presetsEl.replaceChildren();
-    if (!P.presets || P.presets.length === 0) {
-      presetsEl.hidden = true;
-      return;
-    }
-    const label = document.createElement('span');
-    label.textContent = 'Presets:';
-    presetsEl.appendChild(label);
-
-    for (const preset of P.presets) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn-link';
-      btn.textContent = preset.name;
-      btn.addEventListener('click', () => {
-        solvedEditor.setState(preset.cube);
-      });
-      presetsEl.appendChild(btn);
-    }
-    presetsEl.hidden = false;
-  }
 
   function renderSolvedPreview(state) {
     solvedHexBadge.textContent = P.formatCubeHex(state);
@@ -612,9 +532,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     solved3dHost.replaceChildren();
     const canvas = document.createElement('canvas');
+    const is4 = activePuzzleId === '4x4';
     P.attachDraggable3D(canvas, P.createSolvedState(), state, {
-      width: 176,
-      height: 152,
+      width: is4 ? 224 : 176,
+      height: is4 ? 192 : 152,
       dimUntouched: false,
     });
     solved3dHost.appendChild(canvas);
@@ -951,8 +872,12 @@ document.addEventListener('DOMContentLoaded', () => {
         ul.className = 'guide-alg-list';
 
         const buildAlgItem = (alg, isExtra = false) => {
+          const is4 = activePuzzleId === '4x4';
           const li = document.createElement('li');
-          li.className = isExtra ? 'guide-alg-item is-extra-alg' : 'guide-alg-item';
+          li.className =
+            'guide-alg-item' +
+            (is4 ? ' is-4x4' : '') +
+            (isExtra ? ' is-extra-alg' : '');
 
           const col3d = document.createElement('div');
           col3d.className = 'alg-3d-col';
@@ -976,8 +901,8 @@ document.addEventListener('DOMContentLoaded', () => {
             return keys.size > 0 ? keys : null;
           };
           const preview3d = P.attachDraggable3D(canvas, postState, cube, {
-            width: 146,
-            height: 124,
+            width: is4 ? 196 : 146,
+            height: is4 ? 168 : 124,
             dimUntouched: true,
             highlightHomeKeys: buildHighlightKeys(null),
           });
@@ -1306,9 +1231,9 @@ document.addEventListener('DOMContentLoaded', () => {
     puzzleBtn3.setAttribute('aria-pressed', String(!is4));
     puzzleBtn4.classList.toggle('is-active', is4);
     puzzleBtn4.setAttribute('aria-pressed', String(is4));
+    csCanvasEl.classList.toggle('is-4x4', is4);
     setupHintEl.textContent = P.setupHint;
     footerNotationEl.innerHTML = P.footerNotationHtml;
-    renderPresets();
   }
 
   function switchPuzzle(nextId, { overrideSolved = null, overrideScrambled = null } = {}) {
