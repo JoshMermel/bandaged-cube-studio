@@ -411,12 +411,27 @@ code {
   display: block;
 }
 
-.face-blue .face-bg { fill: var(--face-blue); }
-.face-grey .face-bg { fill: var(--face-grey); }
-.face-orange .face-bg { fill: var(--face-orange); }
-.face-red .face-bg { fill: var(--face-red); }
-.face-green .face-bg { fill: var(--face-green); }
-.face-yellow .face-bg { fill: var(--face-yellow); }
+.face-blue .face-bg,
+.face-blue .face-badge-4-bg { fill: var(--face-blue); }
+.face-grey .face-bg,
+.face-grey .face-badge-4-bg { fill: var(--face-grey); }
+.face-orange .face-bg,
+.face-orange .face-badge-4-bg { fill: var(--face-orange); }
+.face-red .face-bg,
+.face-red .face-badge-4-bg { fill: var(--face-red); }
+.face-green .face-bg,
+.face-green .face-badge-4-bg { fill: var(--face-green); }
+.face-yellow .face-bg,
+.face-yellow .face-badge-4-bg { fill: var(--face-yellow); }
+
+.face-badge-4 {
+  pointer-events: none;
+}
+
+.face-badge-4-bg {
+  stroke: rgba(20, 22, 26, 0.45);
+  stroke-width: 1;
+}
 
 .face-border {
   fill: none;
@@ -484,10 +499,21 @@ code {
   pointer-events: none;
 }
 
+.face-label-4 {
+  font-size: 10.5px;
+  fill: rgba(17, 24, 39, 0.85);
+}
+
 .face-blue .face-label,
 .face-green .face-label,
 .face-red .face-label {
-  fill: rgba(255, 255, 255, 0.8);
+  fill: rgba(255, 255, 255, 0.85);
+}
+
+.face-blue .face-label-4,
+.face-green .face-label-4,
+.face-red .face-label-4 {
+  fill: #ffffff;
 }
 
 .center-control.is-bonded .face-label {
@@ -595,7 +621,14 @@ code {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 0.5rem;
   padding-top: 0.2rem;
+}
+
+.canvas-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
 }
 
 .result-alg {

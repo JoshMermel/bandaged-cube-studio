@@ -395,6 +395,7 @@ function createCubeEditor({
 
 function createPlayerUI({
   canvasEl,
+  toggleLabelsBtn,
   resetCamBtn,
   tokensEl,
   controlsEl,
@@ -411,6 +412,16 @@ function createPlayerUI({
   let P = initialPuzzle;
   let currentMoves = [];
   let player = null;
+  let showFaceLabels = true;
+
+  function syncLabelsToggle() {
+    if (!toggleLabelsBtn) return;
+    const supported = Boolean(player && typeof player.setShowFaceLabels === 'function');
+    toggleLabelsBtn.hidden = !supported;
+    if (supported) {
+      toggleLabelsBtn.textContent = showFaceLabels ? 'hide labels' : 'show labels';
+    }
+  }
 
   function mountPlayer(nextPuzzle) {
     if (player && typeof player.destroy === 'function') {
@@ -418,6 +429,7 @@ function createPlayerUI({
     }
     P = nextPuzzle;
     player = P.createPlayer(canvasEl, {
+      showFaceLabels,
       onStepChange: ({ stepIndex, totalSteps, playing }) => {
         btnPlay.textContent = playing ? '⏸ Pause' : '▶ Play';
         stepLabelEl.textContent = `${stepIndex} / ${totalSteps}`;
@@ -430,8 +442,16 @@ function createPlayerUI({
       },
     });
     player.setSpeed(speedSelect.value);
+    syncLabelsToggle();
   }
 
+  if (toggleLabelsBtn) {
+    toggleLabelsBtn.addEventListener('click', () => {
+      showFaceLabels = !showFaceLabels;
+      player?.setShowFaceLabels?.(showFaceLabels);
+      syncLabelsToggle();
+    });
+  }
   resetCamBtn.addEventListener('click', () => player?.resetCamera());
   btnStart.addEventListener('click', () => player?.goToStep(0));
   btnPrev.addEventListener('click', () => player?.stepBackward());
@@ -616,6 +636,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const csPlayerUI = createPlayerUI({
     canvasEl: document.getElementById('cs-canvas'),
+    toggleLabelsBtn: document.getElementById('cs-toggle-labels'),
     resetCamBtn: document.getElementById('cs-reset-cam'),
     tokensEl: document.getElementById('cs-move-tokens'),
     controlsEl: document.getElementById('cs-player-controls'),

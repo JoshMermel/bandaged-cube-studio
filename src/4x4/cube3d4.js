@@ -110,6 +110,14 @@ function moveAxisAndLayers4(move) {
   return { axis: FACE_NORMALS_4[base[1]], dots: [1] };
 }
 
+function moveFaceDir4(move) {
+  const parsed = parseMove4(move);
+  if (!parsed) return null;
+  const { base } = parsed;
+  if (base.length === 1) return base;
+  return base[1] === 'w' ? base[0] : base[1];
+}
+
 function makeCameraFrame(yaw, pitch) {
   const cp = Math.cos(pitch);
   const sp = Math.sin(pitch);
@@ -160,6 +168,85 @@ function hasBondBetween4(bonds, a, b) {
 }
 
 /**
+ * Draw crisp world-space face-orientation medallions (U/D/F/B/R/L) at the
+ * center of each visible 4x4x4 face. Because 4x4x4 has no fixed center cubies,
+ * anchoring each badge to its spatial face direction keeps orientation clear
+ * even on Centers-stage previews, after wide/inner turns, or while orbiting.
+ */
+function drawSpatialFaceBadges4(
+  ctx,
+  cam,
+  lightDir,
+  cx,
+  cy,
+  focal,
+  { mutedFullDirs = null, compactDirs = null, activeFaceDir = null } = {},
+) {
+  const BADGE_DIST = 2.025;
+  for (let f = 0; f < FACE_BASES.length; f++) {
+    const { dir, n, u, v } = FACE_BASES[f];
+    const faceCenter = scale3(n, BADGE_DIST);
+    const toCam = [
+      cam.camPos[0] - faceCenter[0],
+      cam.camPos[1] - faceCenter[1],
+      cam.camPos[2] - faceCenter[2],
+    ];
+    const facing = dot(n, normalize(toCam));
+    if (facing <= 0.20) continue;
+
+    const alpha = facing >= 0.38 ? 1 : (facing - 0.20) / 0.18;
+    const pCtr = projectPoint(faceCenter, cam, cx, cy, focal);
+    const pU = projectPoint(add3(faceCenter, u), cam, cx, cy, focal);
+    const pV = projectPoint(add3(faceCenter, v), cam, cx, cy, focal);
+    const unitPx = Math.max(
+      Math.hypot(pU[0] - pCtr[0], pU[1] - pCtr[1]),
+      Math.hypot(pV[0] - pCtr[0], pV[1] - pCtr[1]),
+    );
+
+    let r;
+    if (mutedFullDirs && mutedFullDirs.has(dir)) {
+      r = Math.max(7.2, Math.min(9.6, unitPx * 0.37));
+    } else if (compactDirs && compactDirs.has(dir)) {
+      r = Math.max(5.8, Math.min(7.4, unitPx * 0.28));
+    } else {
+      r = Math.max(7.0, Math.min(10.5, unitPx * 0.26));
+    }
+
+    const shade = 0.80 + 0.20 * Math.max(0, dot(n, lightDir));
+    const fill = shadeRgb(FACE_COLORS[dir], shade);
+    const isActive = activeFaceDir === dir;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    if (isActive) {
+      ctx.beginPath();
+      ctx.arc(pCtr[0], pCtr[1], r + 2.2, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    }
+
+    ctx.beginPath();
+    ctx.arc(pCtr[0], pCtr[1], r, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = isActive ? '#111827' : 'rgba(20, 22, 26, 0.82)';
+    ctx.lineWidth = isActive ? 1.8 : 1.3;
+    ctx.stroke();
+
+    const fontSize = Math.max(8, Math.min(12.5, r * 1.24));
+    ctx.font = `700 ${fontSize.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = dir === 'U' || dir === 'D' || dir === 'L' ? '#111827' : '#ffffff';
+    ctx.fillText(dir, pCtr[0], pCtr[1] + 0.45);
+
+    ctx.restore();
+  }
+}
+
+/**
  * Draw a static (non-turning) 3D bandaged 4x4x4 cube using face-first planar drawing.
  */
 function drawStaticCube4FaceFirst(
@@ -174,6 +261,8 @@ function drawStaticCube4FaceFirst(
     focal,
     dimUntouched = false,
     highlightHomeKeys = null,
+    showFaceLabels = true,
+    activeFaceDir = null,
   },
 ) {
   const cam = makeCameraFrame(yaw, pitch);
@@ -191,6 +280,8 @@ function drawStaticCube4FaceFirst(
   const LIFT = 2.004;
   const STICKER = 0.415;
   const OVERLAP = 0.34;
+  const mutedFullDirs = dimUntouched ? new Set() : null;
+  const compactDirs = dimUntouched ? new Set() : null;
 
   for (let f = 0; f < FACE_BASES.length; f++) {
     const { dir, n, u, v } = FACE_BASES[f];
@@ -342,44 +433,23 @@ function drawStaticCube4FaceFirst(
       }
     }
 
-    // 5b. Subtle face orientation badge in the middle when all 4 center slots are muted
-    if (
-      dimUntouched &&
-      isSlotMuted(-1, -1) &&
-      isSlotMuted(1, -1) &&
-      isSlotMuted(-1, 1) &&
-      isSlotMuted(1, 1)
-    ) {
-      const badgeR = 0.42;
-      const liftBadge = LIFT + 0.004;
-      const badgeFill = shadeRgb(FACE_COLORS[dir], shade);
-      drawQuad(
-        ctx,
-        rectOnPlane(liftBadge, -badgeR, badgeR, -badgeR, badgeR),
-        badgeFill,
-        cam,
-        cx,
-        cy,
-        focal,
-        'rgba(20, 22, 26, 0.45)',
-        0.75,
-      );
-
-      const facing = dot(n, normalize(toCam));
-      if (facing > 0.28) {
-        const pCtr = projectPoint(ptOnPlane(liftBadge + 0.002, 0, 0), cam, cx, cy, focal);
-        const pEdge = projectPoint(ptOnPlane(liftBadge + 0.002, badgeR, 0), cam, cx, cy, focal);
-        const halfPx = Math.hypot(pEdge[0] - pCtr[0], pEdge[1] - pCtr[1]);
-        const fontSize = Math.max(7.5, Math.min(11, halfPx * 1.4));
-        ctx.save();
-        ctx.font = `700 ${fontSize.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillStyle = dir === 'U' || dir === 'D' || dir === 'L' ? '#111827' : '#ffffff';
-        ctx.fillText(dir, pCtr[0], pCtr[1] + 0.4);
-        ctx.restore();
-      }
+    if (dimUntouched) {
+      const allCentersMuted =
+        isSlotMuted(-1, -1) &&
+        isSlotMuted(1, -1) &&
+        isSlotMuted(-1, 1) &&
+        isSlotMuted(1, 1);
+      if (allCentersMuted) mutedFullDirs.add(dir);
+      else compactDirs.add(dir);
     }
+  }
+
+  if (dimUntouched || showFaceLabels) {
+    drawSpatialFaceBadges4(ctx, cam, lightDir, cx, cy, focal, {
+      mutedFullDirs,
+      compactDirs,
+      activeFaceDir,
+    });
   }
 }
 
@@ -424,10 +494,12 @@ export function attachDraggableCube3D4(
     height = 112,
     dimUntouched = false,
     highlightHomeKeys = null,
+    showFaceLabels = true,
   } = {},
 ) {
   let cubies = Array.isArray(stateOrCubies) ? stateOrCubies : stateOrCubies.cubies;
   let activeHighlightKeys = highlightHomeKeys;
+  let labelsVisible = showFaceLabels;
   let initialCam = dimUntouched
     ? bestCameraForMovedCubies4(cubies, activeHighlightKeys)
     : { yaw: DEFAULT_YAW, pitch: DEFAULT_PITCH };
@@ -457,6 +529,7 @@ export function attachDraggableCube3D4(
       focal: Math.min(width, height) * 1.44,
       dimUntouched,
       highlightHomeKeys: activeHighlightKeys,
+      showFaceLabels: labelsVisible,
     });
     ctx.restore();
   }
@@ -494,6 +567,10 @@ export function attachDraggableCube3D4(
   render();
   return {
     render,
+    setShowFaceLabels(show) {
+      labelsVisible = Boolean(show);
+      render();
+    },
     setState(nextState, { highlightHomeKeys: nextHighlight, recenter = false } = {}) {
       cubies = Array.isArray(nextState) ? nextState : nextState.cubies;
       if (nextHighlight !== undefined) {
@@ -636,6 +713,7 @@ export class Cube3DPlayer4 {
 
     this.playing = false;
     this.speed = 1;
+    this.showFaceLabels = options.showFaceLabels !== false;
     this.anim = null;
     this._rafId = null;
 
@@ -701,6 +779,11 @@ export class Cube3DPlayer4 {
 
   setSpeed(mult) {
     this.speed = Math.max(0.25, Math.min(4, Number(mult) || 1));
+  }
+
+  setShowFaceLabels(show) {
+    this.showFaceLabels = Boolean(show);
+    this.render();
   }
 
   setBaseShape(bondBits) {
@@ -873,6 +956,7 @@ export class Cube3DPlayer4 {
         cx,
         cy,
         focal,
+        showFaceLabels: this.showFaceLabels,
       });
       ctx.restore();
       return;
@@ -929,6 +1013,12 @@ export class Cube3DPlayer4 {
       drawSlab(front, false);
       drawSlab(moving, true);
       drawSlab(back, false);
+    }
+
+    if (this.showFaceLabels) {
+      drawSpatialFaceBadges4(ctx, cam, lightDir, cx, cy, focal, {
+        activeFaceDir: moveFaceDir4(this.anim.move),
+      });
     }
 
     ctx.restore();

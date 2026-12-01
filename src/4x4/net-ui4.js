@@ -130,15 +130,6 @@ export class CubeNet4 {
         }),
       );
 
-      // Subtle non-interactive face label in the top-left center sticker (or centered watermark)
-      const faceLabel = svgEl('text', {
-        x: fx + FACE_SIZE / 2,
-        y: fy + FACE_SIZE / 2 + 1,
-        class: 'face-label face-label-4',
-      });
-      faceLabel.textContent = def.face;
-      faceGroup.appendChild(faceLabel);
-
       // Vertical seams (4 rows x 3 columns)
       for (let r = 0; r < 4; r++) {
         for (let c = 0; c < 3; c++) {
@@ -228,6 +219,25 @@ export class CubeNet4 {
           class: 'face-border',
         }),
       );
+
+      // Non-interactive centered face badge drawn cleanly above the center crosshair
+      const badgeGroup = svgEl('g', { class: 'face-badge-4' });
+      badgeGroup.appendChild(
+        svgEl('circle', {
+          cx: fx + FACE_SIZE / 2,
+          cy: fy + FACE_SIZE / 2,
+          r: 8.5,
+          class: 'face-badge-4-bg',
+        }),
+      );
+      const faceLabel = svgEl('text', {
+        x: fx + FACE_SIZE / 2,
+        y: fy + FACE_SIZE / 2 + 0.6,
+        class: 'face-label face-label-4',
+      });
+      faceLabel.textContent = def.face;
+      badgeGroup.appendChild(faceLabel);
+      faceGroup.appendChild(badgeGroup);
 
       svg.appendChild(faceGroup);
     }
