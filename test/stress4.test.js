@@ -18,6 +18,7 @@ import {
   curateStages4,
   decomposeBandagedPieces4,
 } from '../src/4x4/guide4.js';
+import { createSolvedFullState4, getFullStateAfterMoves4 } from '../src/4x4/cubie4.js';
 import { analyzeShapespace4, findShortestPath4 } from '../src/4x4/solver4.js';
 import {
   CUBE_SYMMETRIES_4,
@@ -83,6 +84,22 @@ function assertUniqueReadableNames(cube, label) {
   return decomp;
 }
 
+const SOLVED_STICKER_BY_POS_4 = new Map(
+  createSolvedFullState4().cubies.map((c) => [`${c.pos[0]},${c.pos[1]},${c.pos[2]}`, c.stickers]),
+);
+
+function changesVisibleSticker4(moves) {
+  const full = getFullStateAfterMoves4(moves, 1);
+  for (let i = 0; i < full.cubies.length; i++) {
+    const c = full.cubies[i];
+    const ref = SOLVED_STICKER_BY_POS_4.get(`${c.pos[0]},${c.pos[1]},${c.pos[2]}`);
+    for (const dir of Object.keys(c.stickers)) {
+      if (c.stickers[dir] !== ref[dir]) return true;
+    }
+  }
+  return false;
+}
+
 function assertGuideInvariants(cube, label, { depth = 'fast', requireExactIndex = false } = {}) {
   const closed = closeImpliedBonds4(cube);
   // Idempotence of implied-bond closure
@@ -120,10 +137,14 @@ function assertGuideInvariants(cube, label, { depth = 'fast', requireExactIndex 
       );
     }
 
-    // Verify every curated & extra algorithm is 100% legal and shape-preserving
+    // Verify every curated & extra algorithm is 100% legal, shape-preserving, and visibly non-identity
     const allAlgs = [...st.algorithms, ...(st.extraAlgorithms || [])];
     for (const alg of allAlgs) {
       assert.ok(alg.rawMoves.length > 0, `${label}: empty rawMoves in ${alg.exprText}`);
+      assert.ok(
+        changesVisibleSticker4(alg.rawMoves),
+        `${label}: alg "${alg.exprText}" (${alg.headline}) changes zero visible stickers`,
+      );
       const after = applySequence4(closed, alg.rawMoves);
       assert.equal(after, closed, `${label}: alg "${alg.exprText}" did not preserve shape`);
       // Also verify first non-identity automorphism image is legal & shape-preserving
@@ -508,4 +529,49 @@ test('Seeded fuzz suite: 36 diverse random bandaged 4x4x4 puzzles satisfy all in
 
   assert.ok(readyCount >= 18, `Expected at least 18 ready fuzzed puzzles, got ${readyCount}`);
   assert.ok(restoreChecked >= 18, `Expected at least 18 restore checks, got ${restoreChecked}`);
+});
+
+test('Adversarial 4x4x4 regressions: pure-center blocks, BSGS spanning, reordered BSGS, and auto-solved stages', () => {
+  // 1. Domino 4x4 (0xf09000000000000000000000): must NOT emit visually-identity same-face center-bar swaps
+  {
+    const { stages } = assertGuideInvariants(0xf09000000000000000000000n, 'Domino-4x4', {
+      depth: 'fast',
+      requireExactIndex: true,
+    });
+    assert.ok(
+      !stages.some((s) => s.stageKey === 'block:2×1×1:0C0W2M'),
+      'Domino 4x4 should not have a stage for invisible same-face center-bar swaps',
+    );
+  }
+
+  // 2. 0x800294100000800008: BSGS spanning pass retains longer corner-twisting generators (trueGroupIndex === 1n)
+  {
+    assertGuideInvariants(0x800294100000800008n, 'CornerTwistSpan-4x4', {
+      depth: 'fast',
+      requireExactIndex: true,
+    });
+  }
+
+  // 3. 0x80000200909400020: reversed user stage order still achieves bsgsMissing === 0
+  {
+    const data = buildGuideData4(0x80000200909400020n, { depth: 'fast' });
+    assert.equal(data.status, 'ready');
+    const revStages = curateStages4(data, data.defaultStageOrder.slice().reverse());
+    for (const s of revStages) {
+      assert.equal(s.bsgsMissing, 0, `Reversed order stage ${s.stageKey} had bsgsMissing=${s.bsgsMissing}`);
+    }
+  }
+
+  // 4. 0x9800d0432008000001013002200: final centers stage is auto-solved, not mislabeled as coupled
+  {
+    const data = buildGuideData4(0x9800d0432008000001013002200n, { depth: 'deep' });
+    assert.equal(data.status, 'ready');
+    const stages = curateStages4(data, data.defaultStageOrder);
+    const centers = stages.find((s) => s.stageKey === 'centers');
+    assert.ok(centers, 'Expected centers stage');
+    assert.equal(centers.isCoupled, false, 'Auto-solved centers stage should not be labeled coupled');
+    assert.equal(centers.solvedAutomatically, true);
+    assert.equal(centers.algorithms.length, 0);
+    assert.equal(centers.trueGroupIndex, 1n);
+  }
 });

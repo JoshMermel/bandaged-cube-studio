@@ -270,6 +270,12 @@ export function decomposeBandagedPieces4(cube) {
     } else {
       const shape = describeBlockShape4(compCoords);
       const groupKey = `block:${shape}:${cornerCount}C${wingCount}W${centerCount}M`;
+      const isPureCenterBlock = cornerCount === 0 && wingCount === 0 && centerCount > 0;
+      if (isPureCenterBlock) {
+        for (let i = 0; i < cubieIndices.length; i++) {
+          freeCenterFlags[cubieIndices[i]] = 1;
+        }
+      }
       // Pick deterministic anchor cubie (corner > wing > center)
       cubieIndices.sort(
         (a, b) => CUBIE_KIND_CODE_4[a] - CUBIE_KIND_CODE_4[b] || a - b,
@@ -277,6 +283,7 @@ export function decomposeBandagedPieces4(cube) {
       const piece = {
         id: nextId++,
         kind: 'block',
+        isPureCenterBlock,
         groupKey,
         groupLabel: `${shape} blocks`,
         singularLabel: `${shape} block`,
@@ -390,11 +397,13 @@ export function analyzeCompactPieceState4(state, decomp) {
     const nextP = pieceByCubieIdx[perm[p.anchorCubieIdx]];
     const nextId = nextP ? nextP.id : pIdx;
 
-    if (p.kind === 'center') {
-      // Trace physical cycle of free centers and contract monochromatic runs:
-      // a slot s_k changed color iff homeFace(s_{k-1}) !== homeFace(s_k).
+    if (p.kind === 'center' || p.isPureCenterBlock) {
+      // Trace physical cycle of free centers (or pure-center monochromatic blocks)
+      // and contract monochromatic runs: a slot s_k changed color iff
+      // homeFace(s_{k-1}) !== homeFace(s_k).
       // Example: physical 3-cycle (U1 -> F1 -> U2 -> U1) collapses cleanly
-      // to the exact visual 2-swap [F1, U2], and (U1 <-> U2) collapses to [].
+      // to the exact visual 2-swap [F1, U2], and (U1 <-> U2) or an in-place
+      // rotation of a fused 2x2 center collapses to [].
       if (nextId === pIdx) {
         visited[pIdx] = 1;
         continue;
@@ -425,7 +434,7 @@ export function analyzeCompactPieceState4(state, decomp) {
         g.cycles.push(visualChain);
         g.affectedCount += visualChain.length;
         totalAffectedPieces += visualChain.length;
-        totalAffectedCubies += visualChain.length;
+        totalAffectedCubies += visualChain.length * p.size;
       }
       continue;
     }
@@ -1224,19 +1233,27 @@ export function createStageBSGS(n, fixedBase = null) {
 }
 
 /**
- * Build the <= 18 transposition generators of the indistinguishable free-center
- * subgroup K <= (S_4)^6 for a given 4x4x4 decomposition.
+ * Build the transposition generators of the indistinguishable center subgroup
+ * K <= (S_4)^6 for a given 4x4x4 decomposition, grouped by `(piece.groupKey, face)`
+ * so K factors as an exact direct product across stages (free centers only permute
+ * with same-face free centers; pure-center blocks only permute/rotate within their
+ * own groupKey and face).
  */
 function buildIndistCenterGens72(decomp) {
-  const byFace = Array.from({ length: 6 }, () => []);
+  const byGroupFace = new Map();
   for (let ci = 0; ci < CUBIE_COUNT_4; ci++) {
-    if (decomp.freeCenterFlags[ci] === 1) {
-      byFace[CENTER_HOME_FACE_4[ci]].push(CENTER_TO_PT72[ci]);
+    if (decomp.freeCenterFlags[ci] !== 1) continue;
+    const p = decomp.pieceByCubieIdx[ci];
+    const key = `${p ? p.groupKey : 'centers'}:${CENTER_HOME_FACE_4[ci]}`;
+    let list = byGroupFace.get(key);
+    if (!list) {
+      list = [];
+      byGroupFace.set(key, list);
     }
+    list.push(CENTER_TO_PT72[ci]);
   }
   const gens = [];
-  for (let f = 0; f < 6; f++) {
-    const pts = byFace[f];
+  for (const pts of byGroupFace.values()) {
     for (let i = 1; i < pts.length; i++) {
       const p = new Uint8Array(72);
       for (let k = 0; k < 72; k++) p[k] = k;
@@ -1246,6 +1263,47 @@ function buildIndistCenterGens72(decomp) {
     }
   }
   return gens;
+}
+
+const CUBIE_TO_PTS72 = Array.from({ length: CUBIE_COUNT_4 }, (_, ci) => {
+  const k = CUBIE_KIND_CODE_4[ci];
+  if (k === 1) return [WING_TO_PT72[ci]];
+  if (k === 2) return [CENTER_TO_PT72[ci]];
+  const out = [];
+  for (let pt = 0; pt < 24; pt++) {
+    if (FACELET72_CUBIE_IDX[pt] === ci) out.push(pt);
+  }
+  return out;
+});
+
+function buildStagePoints72(decomp) {
+  const byStage = {};
+  const indistOrderByStage = {};
+  const stageFaceCounts = new Map();
+  for (let i = 0; i < decomp.pieces.length; i++) {
+    const p = decomp.pieces[i];
+    const gk = p.groupKey;
+    if (!byStage[gk]) byStage[gk] = [];
+    for (let j = 0; j < p.cubieIndices.length; j++) {
+      const ci = p.cubieIndices[j];
+      const pts = CUBIE_TO_PTS72[ci];
+      for (let k = 0; k < pts.length; k++) byStage[gk].push(pts[k]);
+      if (decomp.freeCenterFlags[ci] === 1) {
+        const key = `${gk}:${CENTER_HOME_FACE_4[ci]}`;
+        stageFaceCounts.set(key, (stageFaceCounts.get(key) || 0) + 1);
+      }
+    }
+  }
+  const fact = [1n, 1n, 2n, 6n, 24n];
+  for (const gk of Object.keys(byStage)) {
+    let ord = 1n;
+    for (let f = 0; f < 6; f++) {
+      const cnt = stageFaceCounts.get(`${gk}:${f}`) || 0;
+      if (cnt > 1) ord *= fact[cnt];
+    }
+    indistOrderByStage[gk] = ord;
+  }
+  return { byStage, indistOrderByStage };
 }
 
 // --- Stage Role Classification & Curation ---
@@ -1515,38 +1573,88 @@ export function curateStages4(guideData, stageOrder, options = {}) {
       }
     }
 
-    // 5. Fallback if stage is coupled (no algorithm preserves earlier stages)
+    // 5. Fallback if no stage-preserving algorithm exists: check via exact 72-point
+    // BSGS whether stabilizing all earlier stages automatically solves this stage
+    // visually (modulo K_stage) vs truly coupled.
     let isCoupled = false;
+    let solvedAutomatically = false;
     if (picked.length === 0) {
-      // Check whether this stage is actually coupled or auto-solved by earlier stages
       const anyCandidateTouches = candidates.some(
         (c) => c.groupEffects[stageKey] && c.groupEffects[stageKey].affectedCount > 0,
       );
       if (anyCandidateTouches) {
-        isCoupled = true;
-        const fallback = candidates
-          .filter((c) => c.groupEffects[stageKey] && c.groupEffects[stageKey].affectedCount > 0)
-          .sort((a, b) => a.cost - b.cost)[0];
-        if (fallback) {
-          const fbGe = fallback.groupEffects[stageKey];
-          picked.push({
-            ...fallback,
-            tag: 'coupled',
-            isPure: false,
-            isPureStage: false,
-            disturbedLater: 0,
-            headline: formatStageHeadline4(fbGe, meta, false),
-            invHeadline: formatStageHeadline4(fbGe, meta, true),
-            sideEffectNote: 'Disturbs earlier stages — try reordering this stage earlier with ↑.',
-            isSelfInverse: false,
-            stageEffect: formatGroupEffectSummary4(fbGe),
-          });
+        if (
+          !skipGroupClosure &&
+          earlierKeys.size > 0 &&
+          expander &&
+          indistCenterGens &&
+          guideData.decomp
+        ) {
+          const { byStage, indistOrderByStage } = buildStagePoints72(guideData.decomp);
+          const baseOrder = [];
+          const seenPts = new Uint8Array(72);
+          const pushStagePts = (gk) => {
+            const pts = byStage[gk];
+            if (!pts) return;
+            for (let i = 0; i < pts.length; i++) {
+              const pt = pts[i];
+              if (!seenPts[pt]) {
+                seenPts[pt] = 1;
+                baseOrder.push(pt);
+              }
+            }
+          };
+          for (const ek of earlierKeys) pushStagePts(ek);
+          const earlierEnd = baseOrder.length;
+          pushStagePts(stageKey);
+          const stageEnd = baseOrder.length;
+          if (earlierEnd > 0 && stageEnd > earlierEnd) {
+            for (let pt = 0; pt < 72; pt++) {
+              if (!seenPts[pt]) baseOrder.push(pt);
+            }
+            const bsgsG = createStageBSGS(72, baseOrder);
+            bsgsG.addGenerators(indistCenterGens);
+            const allGens = [];
+            for (let i = 0; i < candidates.length; i++) {
+              const exp = expander(candidates[i].perm72);
+              for (let j = 0; j < exp.length; j++) allGens.push(exp[j]);
+            }
+            bsgsG.addGenerators(allGens);
+            const kStage = indistOrderByStage[stageKey] || 1n;
+            if (bsgsG.orderFrom(earlierEnd) === bsgsG.orderFrom(stageEnd) * kStage) {
+              solvedAutomatically = true;
+            }
+          }
+        }
+
+        if (!solvedAutomatically) {
+          isCoupled = true;
+          const fallback = candidates
+            .filter((c) => c.groupEffects[stageKey] && c.groupEffects[stageKey].affectedCount > 0)
+            .sort((a, b) => a.cost - b.cost)[0];
+          if (fallback) {
+            const fbGe = fallback.groupEffects[stageKey];
+            picked.push({
+              ...fallback,
+              tag: 'coupled',
+              isPure: false,
+              isPureStage: false,
+              disturbedLater: 0,
+              headline: formatStageHeadline4(fbGe, meta, false),
+              invHeadline: formatStageHeadline4(fbGe, meta, true),
+              sideEffectNote: 'Disturbs earlier stages — try reordering this stage earlier with ↑.',
+              isSelfInverse: false,
+              stageEffect: formatGroupEffectSummary4(fbGe),
+            });
+          }
         }
       }
     }
 
     const noteParts = [];
-    if (isCoupled) {
+    if (solvedAutomatically) {
+      noteParts.push('Solved automatically once earlier stages are solved.');
+    } else if (isCoupled) {
       noteParts.push('No sequence moves these pieces without disturbing earlier stages — use ↑ to move this stage earlier.');
     } else if (stageKey === 'centers' && sIdx > 0) {
       noteParts.push('Same-color center swaps are treated as solved (standard 4×4×4 color equivalence).');
@@ -1565,6 +1673,7 @@ export function curateStages4(guideData, stageOrder, options = {}) {
       stuckNames: meta.stuckNames,
       note: noteParts.length > 0 ? noteParts.join(' ') : null,
       isCoupled,
+      solvedAutomatically,
       algorithms: picked,
       eligiblePool: scored,
       bsgsMissing: 0,
@@ -1585,6 +1694,7 @@ export function curateStages4(guideData, stageOrder, options = {}) {
 
     for (let sIdx = stages.length - 1; sIdx >= 0; sIdx--) {
       const stage = stages[sIdx];
+      if (stage.solvedAutomatically) continue;
       const addedKeys = new Set(stage.algorithms.map((a) => a.exprText));
 
       for (let i = 0; i < stage.algorithms.length; i++) {
@@ -1630,7 +1740,7 @@ export function curateStages4(guideData, stageOrder, options = {}) {
       };
 
       let added = 0;
-      while (added < 6) {
+      while (added < 12) {
         let bestCand = null;
         let bestScore = Infinity;
         for (let i = 0; i < stage.eligiblePool.length; i++) {
@@ -1673,9 +1783,11 @@ export function curateStages4(guideData, stageOrder, options = {}) {
 
   return stages.map(({ eligiblePool, ...rest }) => ({
     ...rest,
-    extraAlgorithms: eligiblePool
-      .filter((c) => !rest.algorithms.some((a) => a.exprText === c.exprText))
-      .slice(0, 8),
+    extraAlgorithms: rest.solvedAutomatically
+      ? []
+      : eligiblePool
+          .filter((c) => !rest.algorithms.some((a) => a.exprText === c.exprText))
+          .slice(0, 8),
   }));
 }
 
@@ -1956,6 +2068,29 @@ export function buildGuideData4(inputCube, options = {}) {
     }
   }
 
+  // Pass 1b: BSGS generator-spanning pass over ALL harvested loops.
+  // Guarantees <basePool, K> === <harvested, K> (exact index 1 against all harvested
+  // loops) so longer random-walk generators for corner twists, parity, or block
+  // orientations are never truncated out of basePool!
+  const indistCenterGens = buildIndistCenterGens72(decomp);
+  const fullBSGS = createStageBSGS(72);
+  fullBSGS.addGenerators(indistCenterGens);
+  const seedPerms = [];
+  for (let i = 0; i < selected.length; i++) {
+    seedPerms.push(compactStateToPerm72(selected[i].state));
+  }
+  fullBSGS.addGenerators(seedPerms);
+  for (let i = 0; i < harvested.length; i++) {
+    const h = harvested[i];
+    if (selectedSet.has(h)) continue;
+    const p72 = compactStateToPerm72(h.state);
+    if (!fullBSGS.contains(p72)) {
+      fullBSGS.addGenerators([p72]);
+      addToPool(h);
+    }
+  }
+  const essentialCount = selected.length;
+
   // Pass 2: Fill remaining slots
   for (let i = 0; i < harvested.length && selected.length < budget.basePoolLimit; i++) {
     addToPool(harvested[i]);
@@ -2037,11 +2172,13 @@ export function buildGuideData4(inputCube, options = {}) {
       }
     }
     // Insert conjugates right after 1-move turns so they land inside commSlice!
+    // Never truncate Pass 0 / Pass 1 / Pass 1b essential BSGS spanners.
     const insertPos = basePool.findIndex((b) => b.moves.length > 1);
     if (insertPos === -1) basePool.push(...conjExtras);
     else basePool.splice(insertPos, 0, ...conjExtras);
-    if (basePool.length > budget.basePoolLimit) {
-      basePool.length = budget.basePoolLimit;
+    const maxPool = Math.max(budget.basePoolLimit, essentialCount + conjExtras.length);
+    if (basePool.length > maxPool) {
+      basePool.length = maxPool;
     }
   }
 
@@ -2075,7 +2212,7 @@ export function buildGuideData4(inputCube, options = {}) {
       const p = pieces[i];
       const ci = p.anchorCubieIdx;
       let moved = false;
-      if (p.kind === 'center') {
+      if (p.kind === 'center' || p.isPureCenterBlock) {
         if (CENTER_HOME_FACE_4[ci] !== CENTER_HOME_FACE_4[perm[ci]]) moved = true;
       } else if (p.kind === 'wing') {
         if (perm[ci] !== ci) moved = true;
@@ -2566,24 +2703,16 @@ export function buildGuideData4(inputCube, options = {}) {
     };
   });
 
-  const indistCenterGens = buildIndistCenterGens72(decomp);
   const autSymIds = auts.map((s) => s.id);
 
-  // Compute exact TRUE reachable group order (modulo K = indistCenterGens) from
-  // all harvested base loops + candidates so curateStages4 certifies index = 1n!
+  // Reuse the exact TRUE reachable group order (modulo K = indistCenterGens) computed
+  // across all harvested base loops during Pass 1b so curateStages4 certifies index = 1n!
   if (onProgress) {
     onProgress({
       phase: 'bsgs',
       detail: 'Certifying 4×4×4 group coverage & stage order…',
     });
   }
-  const fullBSGS = createStageBSGS(72);
-  fullBSGS.addGenerators(indistCenterGens);
-  const fullPerms = [];
-  for (let i = 0; i < harvested.length; i++) {
-    fullPerms.push(compactStateToPerm72(harvested[i].state));
-  }
-  fullBSGS.addGenerators(fullPerms);
   const fullGroupOrder = fullBSGS.orderFrom(0);
 
   const indistBSGS = createStageBSGS(72);
