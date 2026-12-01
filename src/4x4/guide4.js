@@ -2206,6 +2206,12 @@ export function buildGuideData4(inputCube, options = {}) {
   }
 
   // 2d. Level-2 commutators [clean, B] & [clean, B'] from stratified clean pool
+  if (onProgress) {
+    onProgress({
+      phase: 'nested',
+      detail: 'Refining low-support 4×4×4 sequences…',
+    });
+  }
   const allBest = Array.from(bestByVisible.values());
   const allSmall = allBest.filter(
     (e) => e.pa.totalAffectedPieces >= 2 && e.pa.totalAffectedPieces <= 8,
@@ -2317,6 +2323,12 @@ export function buildGuideData4(inputCube, options = {}) {
   }
 
   // 3. Cheapest-First Symmetry + Inverse Orbit Deduplication (modulo Aut(cube) & free centers)
+  if (onProgress) {
+    onProgress({
+      phase: 'dedup',
+      detail: 'Deduplicating & verifying 4×4×4 sequences…',
+    });
+  }
   const auts = getShapeAutomorphisms4(cube);
   const sortedEntries = Array.from(bestByVisible.values());
   for (let i = 0; i < sortedEntries.length; i++) {
@@ -2559,6 +2571,12 @@ export function buildGuideData4(inputCube, options = {}) {
 
   // Compute exact TRUE reachable group order (modulo K = indistCenterGens) from
   // all harvested base loops + candidates so curateStages4 certifies index = 1n!
+  if (onProgress) {
+    onProgress({
+      phase: 'bsgs',
+      detail: 'Certifying 4×4×4 group coverage & stage order…',
+    });
+  }
   const fullBSGS = createStageBSGS(72);
   fullBSGS.addGenerators(indistCenterGens);
   const fullPerms = [];

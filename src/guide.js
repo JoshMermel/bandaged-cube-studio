@@ -60,6 +60,11 @@ import {
 } from './symmetry.js';
 
 const SOLVED_CUBIES = createSolvedCubies();
+// 3×1×1 bar block keys that carry extra Z/2Z orientation-coupled parity on 3×3×3:
+// - 2C1E0M edge-corner bars can roll 90° around their long axis as an independent parity bit.
+// - 0C2E1M center-edge bars flip 180° in place, contributing to odd permutation parity.
+const BAR_CORNER_EDGE_KEY = 'block:3×1×1:2C1E0M';
+const BAR_EDGE_CENTER_KEY = 'block:3×1×1:0C2E1M';
 const CUBIE_INDEX_BY_KEY = new Map(
   SOLVED_CUBIES.map((c, idx) => [`${c.home[0]},${c.home[1]},${c.home[2]}`, idx]),
 );
@@ -1788,7 +1793,7 @@ export function buildGuideData(inputCube, options = {}) {
   // On puzzles like 2 Edges and Equator, rolling all bars 90° around their long axis
   // produces an even cubie permutation yet forms an independent Z/2Z parity bit.
   const barRollSpecs = [];
-  const barGroupKey = 'block:3×1×1:2C1E0M';
+  const barGroupKey = BAR_CORNER_EDGE_KEY;
   if (stageMeta[barGroupKey] && stageMeta[barGroupKey].movableCount > 0) {
     const barsByAxis = [[], [], []];
     for (const p of decomp.pieces) {
@@ -1889,7 +1894,7 @@ export function buildGuideData(inputCube, options = {}) {
       for (let ci = 0; ci < g.cycles.length; ci++) {
         odd ^= (g.cycles[ci].length - 1) & 1;
       }
-      if (gk === 'block:3×1×1:0C2E1M') {
+      if (gk === BAR_EDGE_CENTER_KEY) {
         odd ^= g.inPlace.length & 1;
       }
       if (odd) parityBits |= 1 << gIdx;
@@ -2605,7 +2610,7 @@ function chooseBestStageOrder(naturalOrder, stageMeta, candidates, cornerCount =
       for (let ci = 0; ci < ge.cycles.length; ci++) {
         odd ^= (ge.cycles[ci].length - 1) & 1;
       }
-      if (gk === 'block:3×1×1:0C2E1M') {
+      if (gk === BAR_EDGE_CENTER_KEY) {
         odd ^= ge.inPlace.length & 1;
       }
       if (odd) map[gk] = 1;
@@ -4201,7 +4206,7 @@ export function curateStages(guideData, stageOrder, options = {}) {
       for (let ci = 0; ci < ge.cycles.length; ci++) {
         odd ^= (ge.cycles[ci].length - 1) & 1;
       }
-      if (gk === 'block:3×1×1:0C2E1M') {
+      if (gk === BAR_EDGE_CENTER_KEY) {
         odd ^= ge.inPlace.length & 1;
       }
       if (odd) bits |= 1 << i;

@@ -14,6 +14,7 @@ import {
   applyQuarterTurn4,
   bondAtMidpoint4,
   bondBetweenCubies4,
+  doTurn4,
   getBit4,
   getUnblockedCuts4,
   isVisibleCubie4,
@@ -659,24 +660,72 @@ export function getBlockTopologySignature4(cube) {
   return blocks.join('|');
 }
 
+const INV_TURN_MOVES_4 = Object.freeze(
+  CUTS_4.map((cut) => Object.freeze([`${cut}'`, `${cut}2`, cut])),
+);
+
 /**
- * Sound static + capped dynamic implied-bond closure for 4x4x4.
+ * Returns the list of non-identity proper rotation indices (1..23) that fix
+ * `cube`, or `null` if `cube` has trivial proper rotational symmetry.
+ */
+function getProperRotAuts4(cube) {
+  if (cube === 0n || cube === ALL_BONDS_MASK_4) return null;
+
+  const lo30 = Number(cube & 0x3fffffffn);
+  const mid30 = Number((cube >> 30n) & 0x3fffffffn);
+  const hi30 = Number((cube >> 60n) & 0x3fffffffn);
+  const top18 = Number((cube >> 90n) & 0x3ffffn);
+
+  const c = _chunksScratch;
+  c[0] = lo30 & 0xfff;
+  c[1] = (lo30 >>> 12) & 0xfff;
+  c[2] = ((lo30 >>> 24) & 0x3f) | ((mid30 & 0x3f) << 6);
+  c[3] = (mid30 >>> 6) & 0xfff;
+  c[4] = (mid30 >>> 18) & 0xfff;
+  c[5] = hi30 & 0xfff;
+  c[6] = (hi30 >>> 12) & 0xfff;
+  c[7] = ((hi30 >>> 24) & 0x3f) | ((top18 & 0x3f) << 6);
+  c[8] = (top18 >>> 6) & 0xfff;
+
+  let auts = null;
+  for (let r = 1; r < 24; r++) {
+    const off = r * 9;
+    let same = true;
+    for (let k = 8; k >= 0; k--) {
+      if (PERM12_TABLES[SYM_CUT_TBL_4[off + k]][c[SYM_CUT_SRC_4[off + k]]] !== c[k]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) {
+      if (!auts) auts = [r];
+      else auts.push(r);
+    }
+  }
+  return auts;
+}
+
+/**
+ * Sound, idempotent, move-equivariant static + dynamic implied-bond closure for 4x4x4.
  *
  * Adds every bond between adjacent surface cubies proven never to be cut along
- * any reachable legal move sequence. Uses:
- *   Pass 1a: Multi-bond BFS witness sweep (up to `witnessMaxShapes`)
- *   Pass 1b: 32 fast randomized 16-move witness walks (~500 turns, < 2 ms)
- *   Pass 2:  Capped exact `(shape, ghost)` BFS for any surviving candidates
- * Any bond that hits the state cap is conservatively left unset (zero false locks).
+ * any reachable legal move sequence:
+ *   Pass 1: Fast deterministic random witness walks (32 walks x 16 steps, < 1 ms)
+ *           eliminating non-implied bonds on large lightly-bandaged shapespaces.
+ *   Pass 2: Exact rotation-canonicalized shapespace BFS (up to `maxCanonicalShapes`
+ *           canonical shapes, equivalent to up to 24x fixed-orientation states)
+ *           followed by exact backward bitmask pullback across all 108 slots at once.
+ *
+ * Because Pass 2 decides all 108 bonds simultaneously on the complete rotation-modulo
+ * connected component (or returns `cur` unchanged if `|V / SO(3)| > maxCanonicalShapes`,
+ * a component invariant), `closeImpliedBonds4` is guaranteed sound, idempotent
+ * (`closure(closure(x)) === closure(x)`), and move-equivariant
+ * (`closure(g(x)) === g(closure(x))` for every legal move sequence `g`).
  */
 export function closeImpliedBonds4(cube, options = {}) {
-  const {
-    maxStatesPerBond = 4_000,
-    maxTotalStates = 20_000,
-    witnessMaxShapes = 1_000,
-  } = options;
+  const { maxCanonicalShapes = 4_000 } = options;
 
-  let cur = staticCloseImpliedBonds4(cube);
+  const cur = staticCloseImpliedBonds4(cube);
   if (cur === ALL_BONDS_MASK_4) return cur;
 
   const initialUnblocked = getUnblockedCuts4(cur);
@@ -695,56 +744,10 @@ export function closeImpliedBonds4(cube, options = {}) {
   }
   if (candidates.length === 0) return cur;
 
-  // Pass 1: Fast multi-bond witness BFS tracking all candidate bonds simultaneously
-  let remainingCount = candidates.length;
-  const initSlots = new Uint8Array(candidates);
-  const witnessVisited = new Set([cur]);
-  const witnessQueue = [{ state: cur, slots: initSlots }];
-
-  for (let h = 0; h < witnessQueue.length && remainingCount > 0; h++) {
-    const { state, slots } = witnessQueue[h];
-
-    for (let ci = 0; ci < CUTS_4.length; ci++) {
-      const cut = CUTS_4[ci];
-      if ((state & BLOCKERS_4[cut]) !== 0n) continue;
-
-      const blocksSlot = CUT_BLOCKS_SLOT_4[cut];
-      for (let bi = 0; bi < candidates.length; bi++) {
-        const b = candidates[bi];
-        if (getBit4(provenNotImplied, b)) continue;
-        if (blocksSlot[slots[bi]]) {
-          provenNotImplied |= 1n << BigInt(b);
-          remainingCount--;
-        }
-      }
-      if (remainingCount === 0) break;
-
-      if (witnessVisited.size >= witnessMaxShapes) continue;
-
-      const nextMap = CUT_SLOT_NEXT_4[cut];
-      let ns = state;
-      let prevSlots = slots;
-      for (let t = 0; t < 3; t++) {
-        ns = applyQuarterTurn4(ns, cut);
-        const nextSlots = new Uint8Array(candidates.length);
-        for (let bi = 0; bi < candidates.length; bi++) {
-          nextSlots[bi] = nextMap[prevSlots[bi]];
-        }
-        prevSlots = nextSlots;
-
-        if (!witnessVisited.has(ns) && witnessVisited.size < witnessMaxShapes) {
-          witnessVisited.add(ns);
-          witnessQueue.push({ state: ns, slots: nextSlots });
-        }
-      }
-    }
-  }
-
-  if (remainingCount === 0) return cur;
-
-  // Pass 1b: Fast deterministic random witness walks (32 walks x 16 steps) tracking
+  // Pass 1: Fast deterministic random witness walks (32 walks x 16 steps) tracking
   // all surviving candidate slots simultaneously. Cuts >99% of non-implied bonds on
-  // large lightly-bandaged shapespaces in < 2 ms before Pass 2 ever allocates a Set!
+  // large lightly-bandaged shapespaces in < 1 ms before Pass 2 ever allocates a Map!
+  let remainingCount = candidates.length;
   {
     let seed = Number(cur & 0x7fffffffn) ^ Number((cur >> 31n) & 0x7fffffffn) ^ 0x51a7c0de;
     const rng = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
@@ -756,7 +759,6 @@ export function closeImpliedBonds4(cube, options = {}) {
       for (let bi = 0; bi < candidates.length; bi++) walkSlots[bi] = candidates[bi];
 
       for (let step = 0; step < 16 && remainingCount > 0; step++) {
-        // Pick a random unblocked cut (avoiding immediate repeat when possible)
         let nLegal = 0;
         let chosen = -1;
         for (let ci = 0; ci < 9; ci++) {
@@ -795,64 +797,147 @@ export function closeImpliedBonds4(cube, options = {}) {
 
   if (remainingCount === 0) return cur;
 
-  // Pass 2: Capped exact `(shape, ghostSlot)` BFS for each surviving unset bond.
-  // Packs (s << 7n) | BigInt(slot) into a 115-bit key (2 machine words instead
-  // of 216-bit 4-word keys) and advances `slot` in O(1) via CUT_SLOT_NEXT_4!
-  const baseCur = cur;
-  let impliedMask = 0n;
-  let totalStates = 0;
-  for (let ci = 0; ci < candidates.length; ci++) {
-    const b = candidates[ci];
-    if (getBit4(baseCur, b) || getBit4(impliedMask, b) || getBit4(provenNotImplied, b)) continue;
-    const budget = Math.min(maxStatesPerBond, maxTotalStates - totalStates);
-    if (budget <= 1) break;
+  // Compact list of candidates still surviving after Pass 1 for witness early-exit in Pass 2
+  const remCands = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const b = candidates[i];
+    if (!getBit4(provenNotImplied, b)) remCands.push(b);
+  }
+  const nRem = remCands.length;
+  const remCut = new Uint8Array(nRem);
+  let remAlive = nRem;
 
-    const visited = new Set([(baseCur << 7n) | BigInt(b)]);
-    const qState = [baseCur];
-    const qSlot = [b];
-    let orbitAtBase = 1n << BigInt(b);
-    let cutFound = false;
-    let capped = false;
+  // Pass 2: Explore the full rotation-canonicalized connected component V / SO(3)
+  // up to `maxCanonicalShapes`, tracking witness slots on the fly for instant early
+  // exit when all surviving candidates are cut. If the component exceeds the cap,
+  // return `cur` conservatively (because |V / SO(3)| is invariant across the component,
+  // this preserves exact idempotence and move-equivariance).
+  const { cube: rootCanon, rotIdx: rootRot } = canonicalizeRotation4(cur);
+  const rootBondMap = PROPER_ROTATIONS_4[rootRot].bondMap;
+  const initRemSlots = new Uint8Array(nRem);
+  for (let i = 0; i < nRem; i++) initRemSlots[i] = rootBondMap[remCands[i]];
 
-    for (let h = 0; h < qState.length && !cutFound && !capped; h++) {
-      const s = qState[h];
-      const slot = qSlot[h];
-      for (let fi = 0; fi < CUTS_4.length; fi++) {
-        const cut = CUTS_4[fi];
-        if ((s & BLOCKERS_4[cut]) !== 0n) continue;
-        if (CUT_BLOCKS_SLOT_4[cut][slot]) {
-          cutFound = true;
-          break;
+  const canonToIdx = new Map([[rootCanon, 0]]);
+  const shapes = [rootCanon];
+  const nodeRemSlots = [initRemSlots];
+  const autsByNode = [getProperRotAuts4(rootCanon)];
+  const cuttable = [0n];
+  const inEdges = [[]];
+
+  for (let u = 0; u < shapes.length; u++) {
+    const state = shapes[u];
+    const uSlots = nodeRemSlots[u];
+    let localCut = 0n;
+
+    for (let ci = 0; ci < 9; ci++) {
+      const cut = CUTS_4[ci];
+      if ((state & BLOCKERS_4[cut]) !== 0n) continue;
+      localCut |= BLOCKERS_4[cut];
+
+      // Witness check: mark any surviving candidate whose tracked slot crosses this cut
+      const blocksSlot = CUT_BLOCKS_SLOT_4[cut];
+      for (let bi = 0; bi < nRem; bi++) {
+        if (!remCut[bi] && blocksSlot[uSlots[bi]]) {
+          remCut[bi] = 1;
+          remAlive--;
+          if (remAlive === 0) return cur;
         }
-        const nextMap = CUT_SLOT_NEXT_4[cut];
-        let ns = s;
-        let nslot = slot;
-        for (let t = 0; t < 3; t++) {
-          ns = applyQuarterTurn4(ns, cut);
-          nslot = nextMap[nslot];
-          const key = (ns << 7n) | BigInt(nslot);
-          if (!visited.has(key)) {
-            if (visited.size >= budget) {
-              capped = true;
-              break;
-            }
-            visited.add(key);
-            qState.push(ns);
-            qSlot.push(nslot);
-            if (ns === baseCur) orbitAtBase |= 1n << BigInt(nslot);
+      }
+
+      const nextMap = CUT_SLOT_NEXT_4[cut];
+      let ns = state;
+      let curSlots = uSlots;
+      for (let t = 0; t < 3; t++) {
+        ns = applyQuarterTurn4(ns, cut);
+        const turnSlots = new Uint8Array(nRem);
+        for (let bi = 0; bi < nRem; bi++) turnSlots[bi] = nextMap[curSlots[bi]];
+        curSlots = turnSlots;
+
+        const { cube: vCanon, rotIdx: stepRot } = canonicalizeRotation4(ns);
+        let v = canonToIdx.get(vCanon);
+        if (v === undefined) {
+          if (shapes.length >= maxCanonicalShapes) {
+            return cur;
           }
+          v = shapes.length;
+          canonToIdx.set(vCanon, v);
+          shapes.push(vCanon);
+          if (stepRot === 0) {
+            nodeRemSlots.push(turnSlots);
+          } else {
+            const rMap = PROPER_ROTATIONS_4[stepRot].bondMap;
+            const rotSlots = new Uint8Array(nRem);
+            for (let bi = 0; bi < nRem; bi++) rotSlots[bi] = rMap[turnSlots[bi]];
+            nodeRemSlots.push(rotSlots);
+          }
+          autsByNode.push(getProperRotAuts4(vCanon));
+          cuttable.push(0n);
+          inEdges.push([]);
         }
-        if (capped) break;
+        inEdges[v].push((u << 9) | (ci << 5) | (t << 3), ROT_INV_4[stepRot]);
       }
     }
 
-    totalStates += visited.size;
-    if (cutFound) {
-      provenNotImplied |= orbitAtBase;
-    } else if (!capped) {
-      impliedMask |= orbitAtBase;
+    const au = autsByNode[u];
+    if (au && localCut !== 0n) {
+      let sym = localCut;
+      for (let ai = 0; ai < au.length; ai++) {
+        sym |= applySymmetryToCube4(localCut, au[ai]);
+      }
+      localCut = sym;
+    }
+    cuttable[u] = localCut;
+  }
+
+  // Exact backward bitmask propagation across all 108 bond slots simultaneously.
+  const nNodes = shapes.length;
+  const inQueue = new Uint8Array(nNodes);
+  const queue = [];
+  for (let i = 0; i < nNodes; i++) {
+    if (cuttable[i] !== 0n) {
+      inQueue[i] = 1;
+      queue.push(i);
     }
   }
 
-  return impliedMask !== 0n ? staticCloseImpliedBonds4(baseCur | impliedMask) : baseCur;
+  for (let head = 0; head < queue.length; head++) {
+    const v = queue[head];
+    inQueue[v] = 0;
+    const mv = cuttable[v];
+    const edges = inEdges[v];
+
+    for (let ei = 0; ei < edges.length; ei += 2) {
+      const packed = edges[ei];
+      const invRot = edges[ei + 1];
+      const u = packed >>> 9;
+      const ci = (packed >>> 5) & 15;
+      const t = (packed >>> 3) & 3;
+
+      const unrot = invRot === 0 ? mv : applySymmetryToCube4(mv, invRot);
+      const pulled = doTurn4(unrot, INV_TURN_MOVES_4[ci][t]);
+
+      if ((pulled & ~cuttable[u]) !== 0n) {
+        let updated = cuttable[u] | pulled;
+        const au = autsByNode[u];
+        if (au) {
+          let sym = updated;
+          for (let ai = 0; ai < au.length; ai++) {
+            sym |= applySymmetryToCube4(updated, au[ai]);
+          }
+          updated = sym;
+        }
+        cuttable[u] = updated;
+        if (!inQueue[u]) {
+          inQueue[u] = 1;
+          queue.push(u);
+        }
+      }
+    }
+  }
+
+  const rootInvRot = ROT_INV_4[rootRot];
+  const rootCuttable =
+    rootInvRot === 0 ? cuttable[0] : applySymmetryToCube4(cuttable[0], rootInvRot);
+
+  return cur | (ALL_BONDS_MASK_4 & ~rootCuttable);
 }

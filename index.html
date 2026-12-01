@@ -52,10 +52,10 @@
       <div id="solved-editor" class="solved-editor-grid">
         <div class="editor-left">
           <div id="solved-net" class="net-host"></div>
-          <div id="solved-turns" class="turn-bar" aria-label="Turn faces on solved puzzle"></div>
           <div class="hex-bar">
             <label class="sr-only" for="solved-hex">Solved puzzle hex code</label>
             <input id="solved-hex" class="hex-input" type="text" value="0x0" spellcheck="false" autocomplete="off">
+            <button id="solved-undo" class="btn-flat" type="button" title="Undo last change (Ctrl/Cmd+Z)" disabled>Undo</button>
             <button id="solved-copy" class="btn-flat" type="button">Copy</button>
             <button id="solved-clear" class="btn-flat" type="button">Clear</button>
           </div>
@@ -108,15 +108,20 @@
           <div class="panel">
             <div class="panel-header">
               <h3 class="panel-title">Current Scrambled Shape</h3>
-              <button id="cs-from-solved" class="btn-link" type="button">
-                start from solved
-              </button>
+              <div class="panel-header-actions">
+                <button id="cs-scramble" class="btn-link" type="button" title="Apply a random legal scramble from the solved shape">
+                  scramble
+                </button>
+                <button id="cs-from-solved" class="btn-link" type="button">
+                  start from solved
+                </button>
+              </div>
             </div>
             <div id="cs-net" class="net-host"></div>
-            <div id="cs-turns" class="turn-bar" aria-label="Turn faces on scrambled shape"></div>
             <div class="hex-bar">
               <label class="sr-only" for="cs-hex">Scrambled shape hex code</label>
               <input id="cs-hex" class="hex-input" type="text" value="0x0" spellcheck="false" autocomplete="off">
+              <button id="cs-undo" class="btn-flat" type="button" title="Undo last change (Ctrl/Cmd+Z)" disabled>Undo</button>
               <button id="cs-copy" class="btn-flat" type="button">Copy</button>
               <button id="cs-clear" class="btn-flat" type="button">Clear</button>
             </div>
@@ -198,7 +203,6 @@
       <img class="footer-key-img" src="key.svg" alt="Face colorscheme: B blue, L orange, U grey, R red, D yellow, F green">
       <div class="footer-text">
         <p id="footer-notation">
-          Face buttons below a net apply CW turns (<code>Shift+click</code> or right-click for CCW).
           Notation: <code>[A, B]</code> = <code>A B A' B'</code>, <code>[A : B]</code> = <code>A B A'</code>, <code>(A) × k</code> = repeat <code>k</code> times, <code>M/E/S</code> = middle slices, <code>↻</code>/<code>↺</code> = CW/CCW corner twist.
         </p>
         <p>

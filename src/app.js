@@ -4,8 +4,6 @@
 //   2. Solving Guide (auto-synthesized, stage-ordered structured sequences)
 
 import {
-  FACES,
-  canDoTurn,
   doTurn,
   explorerUrl,
   formatCubeHex,
@@ -35,8 +33,6 @@ import {
 } from './symmetry.js';
 
 import {
-  CUTS_4,
-  canDoTurn4,
   doTurn4,
   formatCubeHex4,
   getUnblockedCuts4,
@@ -69,20 +65,18 @@ const EXPLORER_MAX_STATES = 500;
 const PUZZLES = {
   '3x3': {
     id: '3x3',
-    turnMoves: FACES,
-    wideBreakIndex: -1,
     totalCuts: 6,
     cutUnit: 'faces',
+    scrambleSteps: 14,
     setupHint:
       'Click seams on the net to bandage adjacent pieces, click centers to lock them to the core, or paste a hex code. Both tools below automatically use this solved shape.',
     footerNotationHtml:
-      'Face buttons below a net apply CW turns (<code>Shift+click</code> or right-click for CCW). Notation: <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times, <code>M/E/S</code> = middle slices, <code>↻</code>/<code>↺</code> = CW/CCW corner twist.',
-    canDoTurn,
+      'Notation: <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times, <code>M/E/S</code> = middle slices, <code>↻</code>/<code>↺</code> = CW/CCW corner twist.',
     doTurn,
     formatCubeHex,
     parseCubeHex,
     popcount,
-    getUnblockedCount: (s) => getUnblockedFaces(s).length,
+    getUnblockedList: getUnblockedFaces,
     invertSequence,
     simplifySequence,
     twizzleUrl,
@@ -104,20 +98,18 @@ const PUZZLES = {
   },
   '4x4': {
     id: '4x4',
-    turnMoves: CUTS_4,
-    wideBreakIndex: 6, // separator between B L U R D F and Rw Uw Fw
     totalCuts: 9,
     cutUnit: 'cuts',
+    scrambleSteps: 10,
     setupHint:
       'Click seams on the 4×4 net to bandage adjacent pieces, or paste a 108-bit hex code. Both tools below automatically use this solved shape.',
     footerNotationHtml:
-      'Cut buttons below a net apply CW turns (<code>Shift+click</code> or right-click for CCW). Notation: <code>Rw/Uw/Fw</code> = 2-layer wide turns, <code>2R/2L/2U/2D/2F/2B</code> = inner single slices, <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times.',
-    canDoTurn: canDoTurn4,
+      'Notation: <code>Rw/Uw/Fw</code> = 2-layer wide turns, <code>2R/2L/2U/2D/2F/2B</code> = inner single slices, <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times.',
     doTurn: doTurn4,
     formatCubeHex: formatCubeHex4,
     parseCubeHex: parseCubeHex4,
     popcount: popcount4,
-    getUnblockedCount: (s) => getUnblockedCuts4(s).length,
+    getUnblockedList: getUnblockedCuts4,
     invertSequence: invertSequence4,
     simplifySequence: simplifySequence4,
     twizzleUrl: twizzleUrl4,
@@ -207,12 +199,12 @@ class WorkerRunner {
 }
 
 /**
- * Wires a puzzle-switchable cube net + turn buttons + hex input + Copy + Clear.
+ * Wires a puzzle-switchable cube net + hex input + Undo + Copy + Clear.
  */
 function createCubeEditor({
   netEl,
-  turnsEl,
   hexInputEl,
+  undoBtnEl,
   copyBtnEl,
   clearBtnEl,
   label,
@@ -222,62 +214,88 @@ function createCubeEditor({
 }) {
   let P = initialPuzzle;
   let net = null;
-  let turnButtons = new Map();
+  let lastState = initialState;
+  const undoStack = [];
+  const MAX_UNDO = 60;
+  let suppressHistory = false;
+
+  function syncUndoBtn() {
+    if (undoBtnEl) undoBtnEl.disabled = undoStack.length === 0;
+  }
+
+  function pushUndo(prevState) {
+    if (undoStack.length > 0 && undoStack[undoStack.length - 1] === prevState) return;
+    undoStack.push(prevState);
+    if (undoStack.length > MAX_UNDO) undoStack.shift();
+    syncUndoBtn();
+  }
 
   function syncChrome(state) {
     hexInputEl.value = P.formatCubeHex(state);
     hexInputEl.classList.remove('is-invalid');
-    for (const mv of P.turnMoves) {
-      const btn = turnButtons.get(mv);
-      if (btn) btn.disabled = !P.canDoTurn(state, mv);
-    }
+    syncUndoBtn();
   }
 
   function mountPuzzle(nextPuzzle, nextState) {
     P = nextPuzzle;
-    turnsEl.replaceChildren();
-    turnButtons = new Map();
-
-    P.turnMoves.forEach((mv, idx) => {
-      if (P.wideBreakIndex > 0 && idx === P.wideBreakIndex) {
-        const sep = document.createElement('span');
-        sep.className = 'turn-sep';
-        sep.setAttribute('aria-hidden', 'true');
-        turnsEl.appendChild(sep);
-      }
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = mv.length > 1 ? 'turn-chip is-wide' : 'turn-chip';
-      btn.textContent = mv;
-      btn.title = `Turn ${mv} CW (Shift+click or right-click for ${mv}')`;
-
-      btn.addEventListener('click', (e) => {
-        const state = net.getState();
-        if (!P.canDoTurn(state, mv)) return;
-        net.setState(P.doTurn(state, e.shiftKey ? `${mv}'` : mv));
-      });
-
-      btn.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        const state = net.getState();
-        if (!P.canDoTurn(state, mv)) return;
-        net.setState(P.doTurn(state, `${mv}'`));
-      });
-
-      turnButtons.set(mv, btn);
-      turnsEl.appendChild(btn);
-    });
+    undoStack.length = 0;
+    lastState = nextState;
 
     net = P.createNet(netEl, {
       initialState: nextState,
       label,
       onChange: (state) => {
+        if (!suppressHistory && state !== lastState) {
+          pushUndo(lastState);
+        }
+        lastState = state;
         syncChrome(state);
         if (onChange) onChange(state);
       },
     });
     syncChrome(net.getState());
   }
+
+  function applyState(state, { silent = false, recordHistory = true } = {}) {
+    if (state === net.getState()) {
+      syncChrome(state);
+      return;
+    }
+    const prev = suppressHistory;
+    suppressHistory = !recordHistory;
+    try {
+      net.setState(state, { silent });
+      if (silent) {
+        if (recordHistory) pushUndo(lastState);
+        lastState = state;
+      }
+      syncChrome(net.getState());
+    } finally {
+      suppressHistory = prev;
+    }
+  }
+
+  function undo() {
+    if (undoStack.length === 0) return;
+    const prevState = undoStack.pop();
+    applyState(prevState, { recordHistory: false });
+  }
+
+  if (undoBtnEl) {
+    undoBtnEl.addEventListener('click', undo);
+  }
+
+  // Support Ctrl+Z / Cmd+Z while focus is within this editor's net/controls
+  const scopeEl = netEl.closest('.editor-left, .panel') || netEl;
+  scopeEl.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+      if (document.activeElement === hexInputEl) return;
+      if (undoStack.length > 0) {
+        e.preventDefault();
+        undo();
+      }
+    }
+  });
 
   function commitHexInput() {
     const parsed = P.parseCubeHex(hexInputEl.value);
@@ -326,13 +344,11 @@ function createCubeEditor({
 
   return {
     getState: () => net.getState(),
-    setState: (state, opts) => {
-      net.setState(state, opts);
-      syncChrome(net.getState());
-    },
+    setState: (state, opts) => applyState(state, opts),
     setPuzzle: (nextPuzzle, nextState) => {
       mountPuzzle(nextPuzzle, nextState);
     },
+    undo,
   };
 }
 
@@ -471,7 +487,7 @@ function writeUrlState({ puzzleId, tab, solved, scrambled }) {
   if (puzzleId === '4x4') params.set('p', '4');
   params.set('tab', tab);
   if (solved !== 0n) params.set('s', P.formatCubeHex(solved));
-  if (tab === 'restore' && scrambled !== solved) {
+  if (scrambled !== solved) {
     params.set('c', P.formatCubeHex(scrambled));
   }
   const nextHash = `#${params.toString()}`;
@@ -514,15 +530,27 @@ document.addEventListener('DOMContentLoaded', () => {
   const solvedEditorEl = document.getElementById('solved-editor');
   const solved3dHost = document.getElementById('solved-3d-host');
 
+  const csScrambleBtn = document.getElementById('cs-scramble');
+
   function renderSolvedPreview(state) {
     solvedHexBadge.textContent = P.formatCubeHex(state);
     const bonds = P.popcount(state);
-    const free = P.getUnblockedCount(state);
+    const freeList = P.getUnblockedList(state);
+    const free = freeList.length;
+    const freeDetail =
+      free > 0 && free < P.totalCuts ? ` (${freeList.join(' ')})` : '';
     const shapeStats = P.analyzeShapespace(state);
     const shapeText = shapeStats.isExact
       ? ` · ${shapeStats.componentSize} ${shapeStats.componentSize === 1 ? 'shape' : 'shapes'}`
       : '';
-    solvedBrief.textContent = `${bonds} ${bonds === 1 ? 'bond' : 'bonds'} · ${free}/${P.totalCuts} ${P.cutUnit} free${shapeText}`;
+    solvedBrief.textContent = `${bonds} ${bonds === 1 ? 'bond' : 'bonds'} · ${free}/${P.totalCuts} ${P.cutUnit} free${freeDetail}${shapeText}`;
+
+    if (csScrambleBtn) {
+      const canScramble =
+        free > 0 && (!shapeStats.isExact || shapeStats.componentSize >= 2);
+      csScrambleBtn.disabled = !canScramble;
+      csScrambleBtn.hidden = !canScramble;
+    }
 
     const canExplore = Boolean(P.explorerUrl) && shapeStats.isExact && shapeStats.componentSize >= 2;
     solvedExplorerLink.hidden = !canExplore;
@@ -574,8 +602,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const csEditor = createCubeEditor({
     netEl: document.getElementById('cs-net'),
-    turnsEl: document.getElementById('cs-turns'),
     hexInputEl: document.getElementById('cs-hex'),
+    undoBtnEl: document.getElementById('cs-undo'),
     copyBtnEl: document.getElementById('cs-copy'),
     clearBtnEl: document.getElementById('cs-clear'),
     label: 'Current scrambled shape',
@@ -588,6 +616,36 @@ document.addEventListener('DOMContentLoaded', () => {
       syncUrl();
     },
   });
+
+  function randomLegalScrambleFrom(baseCube, steps) {
+    const mods = ['', "'", '2'];
+    let best = baseCube;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      let cur = baseCube;
+      let prevBase = null;
+      for (let i = 0; i < steps; i++) {
+        const free = P.getUnblockedList(cur);
+        if (free.length === 0) break;
+        const choices = free.length > 1 && prevBase ? free.filter((c) => c !== prevBase) : free;
+        const base = choices[Math.floor(Math.random() * choices.length)];
+        const mv = base + mods[Math.floor(Math.random() * 3)];
+        cur = P.doTurn(cur, mv);
+        prevBase = base;
+      }
+      best = cur;
+      if (cur !== baseCube && cur !== csEditor.getState()) break;
+    }
+    return best;
+  }
+
+  if (csScrambleBtn) {
+    csScrambleBtn.addEventListener('click', () => {
+      const scrambled = randomLegalScrambleFrom(solvedCube, P.scrambleSteps);
+      if (scrambled !== csEditor.getState()) {
+        csEditor.setState(scrambled);
+      }
+    });
+  }
 
   document.getElementById('cs-from-solved').addEventListener('click', () => {
     csEditor.setState(solvedCube);
@@ -670,19 +728,61 @@ document.addEventListener('DOMContentLoaded', () => {
   const guideStagesEl = document.getElementById('guide-stages');
 
   const guideRunner = new WorkerRunner();
+  const GUIDE_CACHE_MAX = 8;
+  const guideCache = new Map();
   let guideTimer = null;
   let guideData = null;
   let stageOrder = [];
   let guideCubeBuiltFor = null;
   let guidePuzzleBuiltFor = null;
-
+  let guideCubeBuildingFor = null;
+  let guidePuzzleBuildingFor = null;
   let guideRefining = false;
+  let guideRefineDetail = '';
+  const guideUiState = {
+    shownExtraByStage: new Map(),
+    cardStateByKey: new Map(),
+  };
+
+  function resetGuideUiState() {
+    guideUiState.shownExtraByStage.clear();
+    guideUiState.cardStateByKey.clear();
+  }
+
+  function getCachedGuide(puzzleId, cube) {
+    const key = `${puzzleId}:${cube.toString()}`;
+    const hit = guideCache.get(key);
+    if (!hit) return null;
+    // Refresh LRU order
+    guideCache.delete(key);
+    guideCache.set(key, hit);
+    return hit;
+  }
+
+  function putCachedGuide(puzzleId, cube, data) {
+    const keys = [`${puzzleId}:${cube.toString()}`];
+    if (data && data.cubeHex) {
+      const closedKey = `${puzzleId}:${BigInt(data.cubeHex).toString()}`;
+      if (closedKey !== keys[0]) keys.push(closedKey);
+    }
+    for (const key of keys) {
+      if (guideCache.has(key)) guideCache.delete(key);
+      guideCache.set(key, data);
+    }
+    while (guideCache.size > GUIDE_CACHE_MAX) {
+      const oldestKey = guideCache.keys().next().value;
+      guideCache.delete(oldestKey);
+    }
+  }
 
   guideCancelBtn.addEventListener('click', () => {
     clearTimeout(guideTimer);
     guideRunner.cancel();
     guideCancelBtn.hidden = true;
+    guideCubeBuildingFor = null;
+    guidePuzzleBuildingFor = null;
     guideRefining = false;
+    guideRefineDetail = '';
     if (guideData) {
       renderGuide();
     } else {
@@ -694,7 +794,10 @@ document.addEventListener('DOMContentLoaded', () => {
     clearTimeout(guideTimer);
     guideRunner.cancel();
     guideCancelBtn.hidden = true;
+    guideCubeBuildingFor = null;
+    guidePuzzleBuildingFor = null;
     guideRefining = false;
+    guideRefineDetail = '';
     guideFixedNoteEl.hidden = true;
     guidePreviewNoteEl.hidden = true;
     guideSymNoteEl.hidden = true;
@@ -702,6 +805,7 @@ document.addEventListener('DOMContentLoaded', () => {
     stageOrder = [];
     guideCubeBuiltFor = null;
     guidePuzzleBuiltFor = null;
+    resetGuideUiState();
     guideStagesEl.replaceChildren();
 
     if (activeTab !== 'guide') {
@@ -709,6 +813,18 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    const cached = getCachedGuide(activePuzzleId, solvedCube);
+    if (cached) {
+      guideData = cached;
+      guideCubeBuiltFor = solvedCube;
+      guidePuzzleBuiltFor = activePuzzleId;
+      stageOrder = cached.defaultStageOrder ? cached.defaultStageOrder.slice() : [];
+      renderGuide();
+      return;
+    }
+
+    guideCubeBuildingFor = solvedCube;
+    guidePuzzleBuildingFor = activePuzzleId;
     guideStatusEl.textContent = 'Analyzing puzzle…';
     guideTimer = setTimeout(() => runGuideBuild(), 180);
   }
@@ -716,9 +832,28 @@ document.addEventListener('DOMContentLoaded', () => {
   async function runGuideBuild() {
     const puzzleAtStart = activePuzzleId;
     const cube = solvedCube;
+
+    const cached = getCachedGuide(puzzleAtStart, cube);
+    if (cached) {
+      guideCancelBtn.hidden = true;
+      guideCubeBuildingFor = null;
+      guidePuzzleBuildingFor = null;
+      guideRefining = false;
+      guideRefineDetail = '';
+      guideData = cached;
+      guideCubeBuiltFor = cube;
+      guidePuzzleBuiltFor = puzzleAtStart;
+      stageOrder = cached.defaultStageOrder ? cached.defaultStageOrder.slice() : [];
+      renderGuide();
+      return;
+    }
+
     const useProgressive = puzzleAtStart === '4x4';
     guideCancelBtn.hidden = false;
+    guideCubeBuildingFor = cube;
+    guidePuzzleBuildingFor = puzzleAtStart;
     guideRefining = false;
+    guideRefineDetail = '';
     guideStatusEl.textContent = 'Analyzing puzzle…';
 
     try {
@@ -726,7 +861,15 @@ document.addEventListener('DOMContentLoaded', () => {
         'guide',
         { puzzle: puzzleAtStart, cube: cube.toString(), progressive: useProgressive },
         ({ detail }) => {
-          if (!guideRefining) guideStatusEl.textContent = detail;
+          if (puzzleAtStart !== activePuzzleId || cube !== solvedCube) return;
+          if (!guideRefining) {
+            guideStatusEl.textContent = detail;
+          } else if (detail) {
+            guideRefineDetail = detail.replace(/\.+$/, '').replace(/…$/, '');
+            if (guideStatusEl.dataset.baseStatus) {
+              guideStatusEl.textContent = `${guideStatusEl.dataset.baseStatus} · refining: ${guideRefineDetail}…`;
+            }
+          }
         },
         (fastData) => {
           if (puzzleAtStart !== activePuzzleId || cube !== solvedCube) return;
@@ -735,12 +878,17 @@ document.addEventListener('DOMContentLoaded', () => {
           guidePuzzleBuiltFor = puzzleAtStart;
           stageOrder = fastData.defaultStageOrder ? fastData.defaultStageOrder.slice() : [];
           guideRefining = true;
+          guideRefineDetail = '';
           renderGuide();
         },
       );
 
+      putCachedGuide(puzzleAtStart, cube, data);
       guideCancelBtn.hidden = true;
+      guideCubeBuildingFor = null;
+      guidePuzzleBuildingFor = null;
       guideRefining = false;
+      guideRefineDetail = '';
       if (puzzleAtStart !== activePuzzleId || cube !== solvedCube) return;
 
       const prevOrder = stageOrder;
@@ -759,12 +907,15 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (err) {
       if (err.name === 'AbortError') return;
       guideCancelBtn.hidden = true;
+      guideCubeBuildingFor = null;
+      guidePuzzleBuildingFor = null;
       guideRefining = false;
+      guideRefineDetail = '';
       guideStatusEl.textContent = `Error: ${err.message}`;
     }
   }
 
-  function renderGuide() {
+  function renderGuide({ focusStageKey = null, focusDir = null } = {}) {
     guideStagesEl.replaceChildren();
     if (!guideData) return;
 
@@ -783,10 +934,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const stages = P.curateStages(guideData, stageOrder);
     const totalShown = stages.reduce((acc, s) => acc + s.algorithms.length, 0);
 
-    guideStatusEl.textContent =
+    const baseStatus =
       `${stages.length} solving ${stages.length === 1 ? 'stage' : 'stages'} · ` +
-      `${totalShown} curated ${totalShown === 1 ? 'sequence' : 'sequences'}` +
-      (guideRefining ? ' · refining…' : '');
+      `${totalShown} curated ${totalShown === 1 ? 'sequence' : 'sequences'}`;
+    guideStatusEl.dataset.baseStatus = baseStatus;
+    guideStatusEl.textContent = guideRefining
+      ? `${baseStatus} · refining${guideRefineDetail ? `: ${guideRefineDetail}` : ''}…`
+      : baseStatus;
     guidePreviewNoteEl.hidden = totalShown === 0;
 
     const symInfo = P.describeCubeSymmetries(guideData.autSymIds);
@@ -806,6 +960,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const cube = guideData.cubeHex ? BigInt(guideData.cubeHex) : guideCubeBuiltFor;
     const SYMS = P.symmetries;
+    let focusTarget = null;
 
     stages.forEach((stage, sIdx) => {
       const sec = document.createElement('section');
@@ -835,12 +990,13 @@ document.addEventListener('DOMContentLoaded', () => {
       upBtn.className = 'order-btn';
       upBtn.textContent = '↑';
       upBtn.title = 'Solve this stage earlier';
+      upBtn.setAttribute('aria-label', `Move ${stage.title || stage.label} earlier`);
       upBtn.disabled = sIdx === 0;
       upBtn.addEventListener('click', () => {
         const next = stageOrder.slice();
         [next[sIdx - 1], next[sIdx]] = [next[sIdx], next[sIdx - 1]];
         stageOrder = next;
-        renderGuide();
+        renderGuide({ focusStageKey: stage.stageKey, focusDir: 'up' });
       });
 
       const downBtn = document.createElement('button');
@@ -848,13 +1004,22 @@ document.addEventListener('DOMContentLoaded', () => {
       downBtn.className = 'order-btn';
       downBtn.textContent = '↓';
       downBtn.title = 'Solve this stage later';
+      downBtn.setAttribute('aria-label', `Move ${stage.title || stage.label} later`);
       downBtn.disabled = sIdx === stages.length - 1;
       downBtn.addEventListener('click', () => {
         const next = stageOrder.slice();
         [next[sIdx], next[sIdx + 1]] = [next[sIdx + 1], next[sIdx]];
         stageOrder = next;
-        renderGuide();
+        renderGuide({ focusStageKey: stage.stageKey, focusDir: 'down' });
       });
+
+      if (focusStageKey && stage.stageKey === focusStageKey) {
+        if (focusDir === 'up') {
+          focusTarget = upBtn.disabled ? downBtn : upBtn;
+        } else {
+          focusTarget = downBtn.disabled ? upBtn : downBtn;
+        }
+      }
 
       orderCtrl.append(upBtn, downBtn);
       header.append(titleGroup, orderCtrl);
@@ -976,8 +1141,25 @@ document.addEventListener('DOMContentLoaded', () => {
             }
           }
 
-          let isInverted = false;
-          let symIdx = 0;
+          const cardStateKey = `${stage.stageKey}::${alg.exprText}`;
+          const savedCard = guideUiState.cardStateByKey.get(cardStateKey);
+          const isStageSelfInverse = alg.isSelfInverse || Boolean(stageGe?.isSelfInverse);
+          let isInverted =
+            Boolean(savedCard?.isInverted) && !isStageSelfInverse && Boolean(alg.invExprText);
+          let symIdx =
+            savedCard && savedCard.symIdx < symVariants.length ? savedCard.symIdx : 0;
+          const persistCardState = () => {
+            const expandedRaw = Boolean(rawBox && !rawBox.hidden);
+            if (!isInverted && symIdx === 0 && !expandedRaw) {
+              guideUiState.cardStateByKey.delete(cardStateKey);
+            } else {
+              guideUiState.cardStateByKey.set(cardStateKey, {
+                isInverted,
+                symIdx,
+                expandedRaw,
+              });
+            }
+          };
           let invRawMoves = null;
           const getInvRawMoves = () => {
             if (!invRawMoves) invRawMoves = P.simplifySequence(P.invertSequence(alg.rawMoves));
@@ -1008,18 +1190,20 @@ document.addEventListener('DOMContentLoaded', () => {
             expandBtn = document.createElement('button');
             expandBtn.type = 'button';
             expandBtn.className = 'btn-link';
-            expandBtn.textContent = 'expand moves';
+            const initExpanded = Boolean(savedCard?.expandedRaw) && alg.exprText !== rawStrInit;
+            expandBtn.textContent = initExpanded ? 'hide moves' : 'expand moves';
             expandBtn.hidden = alg.exprText === rawStrInit;
             expandBtn.addEventListener('click', () => {
               if (!rawBox) return;
               rawBox.hidden = !rawBox.hidden;
               expandBtn.textContent = rawBox.hidden ? 'expand moves' : 'hide moves';
+              persistCardState();
             });
             actionsRow.appendChild(expandBtn);
 
             rawBox = document.createElement('div');
             rawBox.className = 'alg-raw-box';
-            rawBox.hidden = true;
+            rawBox.hidden = !initExpanded;
             rawBox.textContent = rawStrInit;
           }
 
@@ -1081,7 +1265,6 @@ document.addEventListener('DOMContentLoaded', () => {
             if (symBtn) symBtn.textContent = formatSymBtnLabel();
           };
 
-          const isStageSelfInverse = alg.isSelfInverse || Boolean(stageGe?.isSelfInverse);
           if (!isStageSelfInverse && alg.invExprText) {
             invertBtn = document.createElement('button');
             invertBtn.type = 'button';
@@ -1090,6 +1273,7 @@ document.addEventListener('DOMContentLoaded', () => {
             invertBtn.title = 'Show the inverse sequence and reversed 3D effect';
             invertBtn.addEventListener('click', () => {
               isInverted = !isInverted;
+              persistCardState();
               syncCardView({ recenter: false });
             });
             actionsRow.appendChild(invertBtn);
@@ -1106,6 +1290,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 : 'Cycle through symmetry-equivalent orientations and mirrors of this sequence';
             symBtn.addEventListener('click', () => {
               symIdx = (symIdx + 1) % symVariants.length;
+              persistCardState();
               syncCardView({ recenter: true });
             });
             actionsRow.appendChild(symBtn);
@@ -1139,6 +1324,10 @@ document.addEventListener('DOMContentLoaded', () => {
           colInfo.appendChild(actionsRow);
           if (rawBox) colInfo.appendChild(rawBox);
 
+          if (isInverted || symIdx !== 0) {
+            syncCardView({ recenter: false });
+          }
+
           li.append(col3d, colInfo);
           return li;
         };
@@ -1152,7 +1341,13 @@ document.addEventListener('DOMContentLoaded', () => {
         const extras = stage.extraAlgorithms || [];
         if (extras.length > 0) {
           const BATCH = 4;
-          let shownExtra = 0;
+          let shownExtra = Math.min(
+            extras.length,
+            guideUiState.shownExtraByStage.get(stage.stageKey) || 0,
+          );
+          for (let i = 0; i < shownExtra; i++) {
+            ul.appendChild(buildAlgItem(extras[i], true));
+          }
 
           const moreRow = document.createElement('div');
           moreRow.className = 'stage-more-row';
@@ -1185,12 +1380,14 @@ document.addEventListener('DOMContentLoaded', () => {
               ul.appendChild(buildAlgItem(extras[i], true));
             }
             shownExtra = nextEnd;
+            guideUiState.shownExtraByStage.set(stage.stageKey, shownExtra);
             syncMoreControls();
           });
 
           hideBtn.addEventListener('click', () => {
             ul.querySelectorAll('.is-extra-alg').forEach((el) => el.remove());
             shownExtra = 0;
+            guideUiState.shownExtraByStage.delete(stage.stageKey);
             syncMoreControls();
           });
 
@@ -1202,13 +1399,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
       guideStagesEl.appendChild(sec);
     });
+
+    if (focusTarget && !focusTarget.disabled) {
+      focusTarget.focus();
+    }
   }
 
   // --- Wire Solved Cube Editor ---
   const solvedEditor = createCubeEditor({
     netEl: document.getElementById('solved-net'),
-    turnsEl: document.getElementById('solved-turns'),
     hexInputEl: document.getElementById('solved-hex'),
+    undoBtnEl: document.getElementById('solved-undo'),
     copyBtnEl: document.getElementById('solved-copy'),
     clearBtnEl: document.getElementById('solved-clear'),
     label: 'Solved bandaged cube',
@@ -1256,6 +1457,10 @@ document.addEventListener('DOMContentLoaded', () => {
     csRunner.cancel();
     clearTimeout(guideTimer);
     guideRunner.cancel();
+    guideCubeBuildingFor = null;
+    guidePuzzleBuildingFor = null;
+    guideRefining = false;
+    guideRefineDetail = '';
 
     syncPuzzleChrome();
     solvedEditor.setPuzzle(P, solvedCube);
@@ -1289,8 +1494,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (isRestore) {
       csPlayerUI.getPlayer()?.render();
-    } else if (guideCubeBuiltFor !== solvedCube || guidePuzzleBuiltFor !== activePuzzleId) {
-      scheduleGuideBuild();
+    } else {
+      const alreadyBuilt =
+        guideCubeBuiltFor === solvedCube && guidePuzzleBuiltFor === activePuzzleId && !guideRefining;
+      const alreadyBuilding =
+        guideCubeBuildingFor === solvedCube && guidePuzzleBuildingFor === activePuzzleId;
+      if (!alreadyBuilt && !alreadyBuilding) {
+        scheduleGuideBuild();
+      }
     }
     syncUrl();
   }
@@ -1316,8 +1527,9 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     } else {
       if (next.solved !== solvedCube) solvedEditor.setState(next.solved);
-      if (next.scrambled !== null && next.scrambled !== csEditor.getState()) {
-        csEditor.setState(next.scrambled);
+      const nextScrambled = next.scrambled ?? next.solved;
+      if (nextScrambled !== csEditor.getState()) {
+        csEditor.setState(nextScrambled);
       }
     }
     if (next.tab !== activeTab) activateTab(next.tab);

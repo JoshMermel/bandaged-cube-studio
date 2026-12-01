@@ -3,7 +3,8 @@
 // get the full static app (including ES modules and the Web Worker).
 
 const CACHE_PREFIX = 'bandaged-cube-studio-';
-const CACHE_NAME = `${CACHE_PREFIX}v24`;
+const CACHE_NAME = `${CACHE_PREFIX}v25`;
+const NETWORK_TIMEOUT_MS = 3500;
 
 const PRECACHE_ASSETS = [
   './',
@@ -62,21 +63,26 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(
-    fetch(request)
-      .then((response) => {
+    (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), NETWORK_TIMEOUT_MS);
+      try {
+        const response = await fetch(request, { signal: controller.signal });
         if (response && response.ok && response.type === 'basic') {
           const copy = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
         }
         return response;
-      })
-      .catch(() =>
-        caches.open(CACHE_NAME).then((cache) =>
-          cache.match(request).then((cached) => {
-            if (cached) return cached;
-            return request.mode === 'navigate' ? cache.match('./index.html') : Response.error();
-          }),
-        ),
-      ),
+      } catch {
+        const cache = await caches.open(CACHE_NAME);
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        return request.mode === 'navigate'
+          ? (await cache.match('./index.html')) || Response.error()
+          : Response.error();
+      } finally {
+        clearTimeout(timer);
+      }
+    })(),
   );
 });

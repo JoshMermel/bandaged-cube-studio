@@ -41,7 +41,7 @@ self.onmessage = (event) => {
           return;
         }
         self.postMessage({ id, type: 'partial', result: fast });
-        const deep = buildGuideData4(cube, { depth: 'deep' });
+        const deep = buildGuideData4(cube, { depth: 'deep', onProgress });
         self.postMessage({ id, type: 'result', result: deep });
         return;
       }

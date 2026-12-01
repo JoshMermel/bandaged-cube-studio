@@ -1,7 +1,8 @@
 // Interactive SVG net component for a bandaged 4x4x4 cube (108 unique surface bonds).
 // Matches the exact visual style and API of src/net-ui.js (CubeNet).
 
-import { NET_FACES_4, getBit4, toggleBit4 } from './cube4.js';
+import { NET_FACES_4, getBit4, stickerToCubie4, toggleBit4 } from './cube4.js';
+import { cubieSlotName4 } from './cubie4.js';
 
 export { NET_FACES_4 };
 
@@ -26,6 +27,8 @@ export class CubeNet4 {
     this.onChange = onChange;
     this.label = label;
     this.bondGroups = new Map();
+    this.controls = [];
+    this.activeControlIdx = 0;
 
     this._render();
     this._syncAll();
@@ -52,7 +55,49 @@ export class CubeNet4 {
     }
   }
 
-  _registerBondGroup(bondId, group) {
+  _setActiveControl(idx, { focus = false } = {}) {
+    if (idx < 0 || idx >= this.controls.length) return;
+    const prev = this.controls[this.activeControlIdx];
+    if (prev) prev.el.setAttribute('tabindex', '-1');
+    this.activeControlIdx = idx;
+    const next = this.controls[idx];
+    next.el.setAttribute('tabindex', '0');
+    if (focus) next.el.focus();
+  }
+
+  _moveFocusByArrow(fromIdx, key) {
+    const cur = this.controls[fromIdx];
+    if (!cur) return;
+    let dxDir = 0;
+    let dyDir = 0;
+    if (key === 'ArrowRight') dxDir = 1;
+    else if (key === 'ArrowLeft') dxDir = -1;
+    else if (key === 'ArrowDown') dyDir = 1;
+    else if (key === 'ArrowUp') dyDir = -1;
+    else return;
+
+    let bestIdx = -1;
+    let bestScore = Infinity;
+    for (let i = 0; i < this.controls.length; i++) {
+      if (i === fromIdx) continue;
+      const cand = this.controls[i];
+      const dx = cand.cx - cur.cx;
+      const dy = cand.cy - cur.cy;
+      const along = dx * dxDir + dy * dyDir;
+      if (along <= 1) continue;
+      const perp = Math.abs(dx * dyDir - dy * dxDir);
+      const score = along + perp * 2.5;
+      if (score < bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx !== -1) {
+      this._setActiveControl(bestIdx, { focus: true });
+    }
+  }
+
+  _registerBondGroup(bondId, group, cx, cy) {
     let list = this.bondGroups.get(bondId);
     if (!list) {
       list = [];
@@ -60,11 +105,37 @@ export class CubeNet4 {
     }
     list.push(group);
 
-    group.addEventListener('click', () => this._toggleBond(bondId));
+    const ctrlIdx = this.controls.length;
+    this.controls.push({ el: group, cx, cy });
+    group.setAttribute('tabindex', ctrlIdx === 0 ? '0' : '-1');
+
+    group.addEventListener('click', () => {
+      this._setActiveControl(ctrlIdx);
+      this._toggleBond(bondId);
+    });
+    group.addEventListener('focus', () => {
+      if (this.activeControlIdx !== ctrlIdx) {
+        this._setActiveControl(ctrlIdx);
+      }
+    });
     group.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         this._toggleBond(bondId);
+      } else if (
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight'
+      ) {
+        e.preventDefault();
+        this._moveFocusByArrow(ctrlIdx, e.key);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        this._setActiveControl(0, { focus: true });
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        this._setActiveControl(this.controls.length - 1, { focus: true });
       }
     });
     group.addEventListener('pointerenter', () => this._setHover(bondId, true));
@@ -100,7 +171,7 @@ export class CubeNet4 {
     const FACE_SIZE = CELL * 4; // 92
     const GAP = 4;
     const PAD = 6;
-    const HIT = 12;
+    const HIT = 14;
 
     const width = PAD * 2 + FACE_SIZE * 4 + GAP * 3;
     const height = PAD * 2 + FACE_SIZE * 3 + GAP * 2;
@@ -137,12 +208,13 @@ export class CubeNet4 {
           const x = fx + (c + 1) * CELL;
           const y1 = fy + r * CELL;
           const y2 = y1 + CELL;
+          const pieceA = cubieSlotName4(stickerToCubie4(def.face, r, c));
+          const pieceB = cubieSlotName4(stickerToCubie4(def.face, r, c + 1));
 
           const g = svgEl('g', {
             class: 'bond-control seam-control',
-            tabindex: '0',
             role: 'button',
-            'aria-label': `${def.face} face 4×4 bond ${bondId}`,
+            'aria-label': `${def.face} face: bond ${pieceA} and ${pieceB}`,
           });
 
           g.appendChild(
@@ -157,14 +229,14 @@ export class CubeNet4 {
           g.appendChild(
             svgEl('rect', {
               x: x - HIT / 2,
-              y: y1 + 2.5,
+              y: y1 + 2,
               width: HIT,
-              height: CELL - 5,
+              height: CELL - 4,
               class: 'bond-hit',
             }),
           );
 
-          this._registerBondGroup(bondId, g);
+          this._registerBondGroup(bondId, g, x, (y1 + y2) / 2);
           faceGroup.appendChild(g);
         }
       }
@@ -176,12 +248,13 @@ export class CubeNet4 {
           const y = fy + (r + 1) * CELL;
           const x1 = fx + c * CELL;
           const x2 = x1 + CELL;
+          const pieceA = cubieSlotName4(stickerToCubie4(def.face, r, c));
+          const pieceB = cubieSlotName4(stickerToCubie4(def.face, r + 1, c));
 
           const g = svgEl('g', {
             class: 'bond-control seam-control',
-            tabindex: '0',
             role: 'button',
-            'aria-label': `${def.face} face 4×4 bond ${bondId}`,
+            'aria-label': `${def.face} face: bond ${pieceA} and ${pieceB}`,
           });
 
           g.appendChild(
@@ -195,15 +268,15 @@ export class CubeNet4 {
           );
           g.appendChild(
             svgEl('rect', {
-              x: x1 + 2.5,
+              x: x1 + 2,
               y: y - HIT / 2,
-              width: CELL - 5,
+              width: CELL - 4,
               height: HIT,
               class: 'bond-hit',
             }),
           );
 
-          this._registerBondGroup(bondId, g);
+          this._registerBondGroup(bondId, g, (x1 + x2) / 2, y);
           faceGroup.appendChild(g);
         }
       }

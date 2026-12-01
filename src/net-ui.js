@@ -4,177 +4,12 @@
 // verify bond placement against src/cube.js without needing a DOM.
 
 import { NET_FACES, getBit, toggleBit } from './cube.js';
-import { FACE_HEX_COLORS } from './cubie.js';
+import { cubieSlotName } from './cubie.js';
 import { stickerToCubie } from './symmetry.js';
 
 export { NET_FACES };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-
-/**
- * Render a compact, non-interactive 2D sticker net SVG showing the post-alg
- * state of all 54 stickers (with bonded seams hidden, optional dimming of
- * unchanged stickers, and optional center-orientation tick marks).
- */
-export function renderMiniNetSVG(
-  stateOrCubies,
-  bonds,
-  { dimSolved = true, trackCenters = false } = {},
-) {
-  const cubies = Array.isArray(stateOrCubies) ? stateOrCubies : stateOrCubies.cubies;
-  const centerOri =
-    trackCenters && !Array.isArray(stateOrCubies) ? stateOrCubies.centerOri : null;
-
-  const byPos = new Map();
-  for (let i = 0; i < cubies.length; i++) {
-    const c = cubies[i];
-    byPos.set(`${c.pos[0]},${c.pos[1]},${c.pos[2]}`, c);
-  }
-
-  const CELL = 10;
-  const FACE = CELL * 3; // 30
-  const GAP = 2;
-  const PAD = 3;
-  const width = PAD * 2 + FACE * 4 + GAP * 3;
-  const height = PAD * 2 + FACE * 3 + GAP * 2;
-
-  const svg = svgEl('svg', {
-    viewBox: `0 0 ${width} ${height}`,
-    class: 'mini-net-svg',
-    role: 'img',
-    'aria-label': 'Post-algorithm 6-face sticker state',
-  });
-
-  for (const def of NET_FACES) {
-    const fx = PAD + def.col * (FACE + GAP);
-    const fy = PAD + def.row * (FACE + GAP);
-
-    // Draw each of the 9 stickers colored by the piece currently at that slot
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 3; c++) {
-        const coord = stickerToCubie(def.face, r, c);
-        const cubie = byPos.get(`${coord[0]},${coord[1]},${coord[2]}`);
-        const faceCode = cubie ? cubie.stickers[def.face] : def.face;
-        const isCenter = r === 1 && c === 1;
-        const centerRotated = isCenter && centerOri && centerOri[def.face] !== 0;
-        const isSolvedPiece =
-          !centerRotated &&
-          (!cubie ||
-            (cubie.pos[0] === cubie.home[0] &&
-              cubie.pos[1] === cubie.home[1] &&
-              cubie.pos[2] === cubie.home[2] &&
-              faceCode === def.face));
-
-        svg.appendChild(
-          svgEl('rect', {
-            x: fx + c * CELL,
-            y: fy + r * CELL,
-            width: CELL,
-            height: CELL,
-            fill: FACE_HEX_COLORS[faceCode] || '#cccccc',
-            opacity: dimSolved && isSolvedPiece ? '0.28' : '1',
-          }),
-        );
-      }
-    }
-
-    // Draw ONLY unbonded internal seams
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 2; c++) {
-        if (getBit(bonds, def.vEdges[r][c])) continue;
-        const x = fx + (c + 1) * CELL;
-        svg.appendChild(
-          svgEl('line', {
-            x1: x,
-            y1: fy + r * CELL,
-            x2: x,
-            y2: fy + (r + 1) * CELL,
-            stroke: '#1b222c',
-            'stroke-width': 0.9,
-          }),
-        );
-      }
-    }
-
-    for (let r = 0; r < 2; r++) {
-      for (let c = 0; c < 3; c++) {
-        if (getBit(bonds, def.hEdges[r][c])) continue;
-        const y = fy + (r + 1) * CELL;
-        svg.appendChild(
-          svgEl('line', {
-            x1: fx + c * CELL,
-            y1: y,
-            x2: fx + (c + 1) * CELL,
-            y2: y,
-            stroke: '#1b222c',
-            'stroke-width': 0.9,
-          }),
-        );
-      }
-    }
-
-    // Center lock mark if bonded to core
-    if (getBit(bonds, def.centerBond)) {
-      const cx = fx + CELL;
-      const cy = fy + CELL;
-      svg.appendChild(
-        svgEl('line', {
-          x1: cx + 2.5,
-          y1: cy + 2.5,
-          x2: cx + CELL - 2.5,
-          y2: cy + CELL - 2.5,
-          stroke: '#111827',
-          'stroke-width': 1.2,
-        }),
-      );
-      svg.appendChild(
-        svgEl('line', {
-          x1: cx + CELL - 2.5,
-          y1: cy + 2.5,
-          x2: cx + 2.5,
-          y2: cy + CELL - 2.5,
-          stroke: '#111827',
-          'stroke-width': 1.2,
-        }),
-      );
-    }
-
-    // Center orientation tick (0=up, 1=right, 2=down, 3=left)
-    if (centerOri) {
-      const ori = centerOri[def.face] || 0;
-      const mx = fx + CELL * 1.5;
-      const my = fy + CELL * 1.5;
-      const dx = ori === 1 ? 3.8 : ori === 3 ? -3.8 : 0;
-      const dy = ori === 0 ? -3.8 : ori === 2 ? 3.8 : 0;
-      svg.appendChild(
-        svgEl('line', {
-          x1: mx,
-          y1: my,
-          x2: mx + dx,
-          y2: my + dy,
-          stroke: ori === 0 ? 'rgba(17, 24, 39, 0.35)' : '#111827',
-          'stroke-width': ori === 0 ? 1.0 : 1.5,
-          'stroke-linecap': 'round',
-        }),
-      );
-    }
-
-    // Outer face border
-    svg.appendChild(
-      svgEl('rect', {
-        x: fx,
-        y: fy,
-        width: FACE,
-        height: FACE,
-        fill: 'none',
-        stroke: '#1b222c',
-        'stroke-width': 1.1,
-      }),
-    );
-  }
-
-  return svg;
-}
 
 function svgEl(tag, attrs = {}) {
   const el = document.createElementNS(SVG_NS, tag);
@@ -198,6 +33,9 @@ export class CubeNet {
     // Direct map from bond index (0..53) -> array of SVG group elements.
     // Eliminates repeated DOM queries and keeps paired edge-corner seams in sync.
     this.bondGroups = new Map();
+    // Ordered list of focusable SVG controls ({ el, cx, cy }) for roving tabindex
+    this.controls = [];
+    this.activeControlIdx = 0;
 
     this._render();
     this._syncAll();
@@ -224,7 +62,50 @@ export class CubeNet {
     }
   }
 
-  _registerBondGroup(bondId, group) {
+  _setActiveControl(idx, { focus = false } = {}) {
+    if (idx < 0 || idx >= this.controls.length) return;
+    const prev = this.controls[this.activeControlIdx];
+    if (prev) prev.el.setAttribute('tabindex', '-1');
+    this.activeControlIdx = idx;
+    const next = this.controls[idx];
+    next.el.setAttribute('tabindex', '0');
+    if (focus) next.el.focus();
+  }
+
+  _moveFocusByArrow(fromIdx, key) {
+    const cur = this.controls[fromIdx];
+    if (!cur) return;
+    let dxDir = 0;
+    let dyDir = 0;
+    if (key === 'ArrowRight') dxDir = 1;
+    else if (key === 'ArrowLeft') dxDir = -1;
+    else if (key === 'ArrowDown') dyDir = 1;
+    else if (key === 'ArrowUp') dyDir = -1;
+    else return;
+
+    let bestIdx = -1;
+    let bestScore = Infinity;
+    for (let i = 0; i < this.controls.length; i++) {
+      if (i === fromIdx) continue;
+      const cand = this.controls[i];
+      const dx = cand.cx - cur.cx;
+      const dy = cand.cy - cur.cy;
+      const along = dx * dxDir + dy * dyDir;
+      if (along <= 1) continue;
+      const perp = Math.abs(dx * dyDir - dy * dxDir);
+      // Prefer controls closely aligned with the chosen direction
+      const score = along + perp * 2.5;
+      if (score < bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx !== -1) {
+      this._setActiveControl(bestIdx, { focus: true });
+    }
+  }
+
+  _registerBondGroup(bondId, group, cx, cy) {
     let list = this.bondGroups.get(bondId);
     if (!list) {
       list = [];
@@ -232,11 +113,37 @@ export class CubeNet {
     }
     list.push(group);
 
-    group.addEventListener('click', () => this._toggleBond(bondId));
+    const ctrlIdx = this.controls.length;
+    this.controls.push({ el: group, cx, cy });
+    group.setAttribute('tabindex', ctrlIdx === 0 ? '0' : '-1');
+
+    group.addEventListener('click', () => {
+      this._setActiveControl(ctrlIdx);
+      this._toggleBond(bondId);
+    });
+    group.addEventListener('focus', () => {
+      if (this.activeControlIdx !== ctrlIdx) {
+        this._setActiveControl(ctrlIdx);
+      }
+    });
     group.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         this._toggleBond(bondId);
+      } else if (
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight'
+      ) {
+        e.preventDefault();
+        this._moveFocusByArrow(ctrlIdx, e.key);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        this._setActiveControl(0, { focus: true });
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        this._setActiveControl(this.controls.length - 1, { focus: true });
       }
     });
     group.addEventListener('pointerenter', () => this._setHover(bondId, true));
@@ -272,7 +179,7 @@ export class CubeNet {
     const FACE_SIZE = CELL * 3; // 90
     const GAP = 4;
     const PAD = 6;
-    const HIT = 14;
+    const HIT = 16;
 
     const width = PAD * 2 + FACE_SIZE * 4 + GAP * 3;
     const height = PAD * 2 + FACE_SIZE * 3 + GAP * 2;
@@ -307,17 +214,16 @@ export class CubeNet {
       const cy = fy + CELL;
       const centerGroup = svgEl('g', {
         class: 'bond-control center-control',
-        tabindex: '0',
         role: 'button',
-        'aria-label': `Lock ${def.face} center to core (bond ${def.centerBond})`,
+        'aria-label': `Lock ${def.face} center to core`,
       });
 
       centerGroup.appendChild(
         svgEl('rect', {
-          x: cx + 3,
-          y: cy + 3,
-          width: CELL - 6,
-          height: CELL - 6,
+          x: cx + 2,
+          y: cy + 2,
+          width: CELL - 4,
+          height: CELL - 4,
           rx: 4,
           class: 'center-hit',
         }),
@@ -351,7 +257,7 @@ export class CubeNet {
       );
       centerGroup.appendChild(lockMark);
 
-      this._registerBondGroup(def.centerBond, centerGroup);
+      this._registerBondGroup(def.centerBond, centerGroup, cx + CELL / 2, cy + CELL / 2);
       faceGroup.appendChild(centerGroup);
 
       // Vertical seams (3 rows x 2 columns)
@@ -361,12 +267,13 @@ export class CubeNet {
           const x = fx + (c + 1) * CELL;
           const y1 = fy + r * CELL;
           const y2 = y1 + CELL;
+          const pieceA = cubieSlotName(stickerToCubie(def.face, r, c));
+          const pieceB = cubieSlotName(stickerToCubie(def.face, r, c + 1));
 
           const g = svgEl('g', {
             class: 'bond-control seam-control',
-            tabindex: '0',
             role: 'button',
-            'aria-label': `${def.face} face bond ${bondId}`,
+            'aria-label': `${def.face} face: bond ${pieceA} and ${pieceB}`,
           });
 
           g.appendChild(
@@ -381,14 +288,14 @@ export class CubeNet {
           g.appendChild(
             svgEl('rect', {
               x: x - HIT / 2,
-              y: y1 + 3,
+              y: y1 + 2,
               width: HIT,
-              height: CELL - 6,
+              height: CELL - 4,
               class: 'bond-hit',
             }),
           );
 
-          this._registerBondGroup(bondId, g);
+          this._registerBondGroup(bondId, g, x, (y1 + y2) / 2);
           faceGroup.appendChild(g);
         }
       }
@@ -400,12 +307,13 @@ export class CubeNet {
           const y = fy + (r + 1) * CELL;
           const x1 = fx + c * CELL;
           const x2 = x1 + CELL;
+          const pieceA = cubieSlotName(stickerToCubie(def.face, r, c));
+          const pieceB = cubieSlotName(stickerToCubie(def.face, r + 1, c));
 
           const g = svgEl('g', {
             class: 'bond-control seam-control',
-            tabindex: '0',
             role: 'button',
-            'aria-label': `${def.face} face bond ${bondId}`,
+            'aria-label': `${def.face} face: bond ${pieceA} and ${pieceB}`,
           });
 
           g.appendChild(
@@ -419,15 +327,15 @@ export class CubeNet {
           );
           g.appendChild(
             svgEl('rect', {
-              x: x1 + 3,
+              x: x1 + 2,
               y: y - HIT / 2,
-              width: CELL - 6,
+              width: CELL - 4,
               height: HIT,
               class: 'bond-hit',
             }),
           );
 
-          this._registerBondGroup(bondId, g);
+          this._registerBondGroup(bondId, g, (x1 + x2) / 2, y);
           faceGroup.appendChild(g);
         }
       }

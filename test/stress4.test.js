@@ -10,6 +10,7 @@ import {
   doTurn4,
   getUnblockedCuts4,
   isVisibleCubie4,
+  popcount4,
   setBit4,
 } from '../src/4x4/cube4.js';
 import {
@@ -17,7 +18,7 @@ import {
   curateStages4,
   decomposeBandagedPieces4,
 } from '../src/4x4/guide4.js';
-import { findShortestPath4 } from '../src/4x4/solver4.js';
+import { analyzeShapespace4, findShortestPath4 } from '../src/4x4/solver4.js';
 import {
   CUBE_SYMMETRIES_4,
   applySymmetryToCube4,
@@ -315,12 +316,117 @@ test('Hard manually constructed 4x4x4 bandaging schemes pass guide, Restore Shap
   }
 });
 
-test('Seeded fuzz suite: 24 diverse random bandaged 4x4x4 puzzles satisfy all invariants', () => {
+test('closeImpliedBonds4 regression: multi-step implied closures reach fixpoint in one call', () => {
+  const cases = [
+    {
+      raw: 0x10000004d80400e80c80800000n,
+      expectedBonds: 38,
+      expectedShapes: 150,
+    },
+    {
+      raw: 0x10000040800017010000013113n,
+      expectedBonds: 25,
+      expectedShapes: 1120,
+    },
+  ];
+
+  const rng = makeRng(20260410);
+  for (const tc of cases) {
+    const closed = closeImpliedBonds4(tc.raw);
+    assert.equal(popcount4(closed), tc.expectedBonds);
+    assert.equal(closeImpliedBonds4(closed), closed, 'closure must be idempotent');
+
+    const rawStats = analyzeShapespace4(tc.raw);
+    const closedStats = analyzeShapespace4(closed);
+    assert.equal(rawStats.componentSize, tc.expectedShapes);
+    assert.equal(closedStats.componentSize, tc.expectedShapes);
+
+    // 40 legal scrambles directly from the raw shape must all restore cleanly
+    for (let i = 0; i < 40; i++) {
+      const { scrambled, moves } = randomLegalScramble(tc.raw, 6, rng);
+      const res = findShortestPath4(scrambled, tc.raw, {
+        ignoreOrientation: true,
+        maxNodes: 40000,
+      });
+      assert.ok(
+        res.status === 'found' || res.status === 'equal',
+        `Expected found/equal for raw scramble #${i}, got ${res.status}: ${res.reason}`,
+      );
+      if (res.status === 'found') {
+        assert.ok(res.moves.length <= moves.length);
+        assert.equal(
+          closeImpliedBonds4(applySequence4(scrambled, res.moves)),
+          applySymmetryToCube4(closed, res.targetRotIdx),
+        );
+      }
+    }
+  }
+});
+
+test('closeImpliedBonds4 property test: idempotence, soundness, and move equivariance over 250 random shapes', () => {
+  const rng = makeRng(555011);
+  let checkedMoves = 0;
+  let checkedRestore = 0;
+
+  for (let trial = 0; trial < 250; trial++) {
+    let raw = 0n;
+    // Focus heavily on the 11..18 bond danger zone where partial closures happen
+    const count = trial < 180 ? 11 + Math.floor(rng() * 8) : 3 + Math.floor(rng() * 18);
+    for (let i = 0; i < count; i++) {
+      raw = setBit4(raw, Math.floor(rng() * BOND_COUNT_4), true);
+    }
+
+    const closed = closeImpliedBonds4(raw);
+    assert.equal(
+      closeImpliedBonds4(closed),
+      closed,
+      `trial #${trial}: closeImpliedBonds4 is not idempotent`,
+    );
+
+    const cuts = getUnblockedCuts4(raw);
+    if (cuts.length > 0) {
+      const mv = cuts[Math.floor(rng() * cuts.length)] + ['', "'", '2'][Math.floor(rng() * 3)];
+      assert.equal(
+        canDoTurn4(closed, mv),
+        true,
+        `trial #${trial}: closure blocked legal move ${mv}`,
+      );
+      const movedRaw = doTurn4(raw, mv);
+      const movedClosed = doTurn4(closed, mv);
+      assert.equal(
+        closeImpliedBonds4(movedRaw),
+        movedClosed,
+        `trial #${trial}: closeImpliedBonds4 is not equivariant under ${mv}`,
+      );
+      checkedMoves++;
+
+      if (trial % 5 === 0) {
+        const { scrambled, moves } = randomLegalScramble(raw, 4, rng);
+        if (moves.length > 0) {
+          const res = findShortestPath4(scrambled, raw, {
+            ignoreOrientation: true,
+            maxNodes: 25000,
+          });
+          assert.ok(
+            res.status === 'found' || res.status === 'equal',
+            `trial #${trial}: Restore Shape failed on raw scramble (${res.status}: ${res.reason})`,
+          );
+          checkedRestore++;
+        }
+      }
+    }
+  }
+
+  assert.ok(checkedMoves >= 200, `Expected >= 200 move-equivariance checks, got ${checkedMoves}`);
+  assert.ok(checkedRestore >= 35, `Expected >= 35 raw restore checks, got ${checkedRestore}`);
+});
+
+test('Seeded fuzz suite: 36 diverse random bandaged 4x4x4 puzzles satisfy all invariants', () => {
   const rng = makeRng(133742);
   let readyCount = 0;
   let restoreChecked = 0;
 
-  for (let trial = 0; trial < 24; trial++) {
+  for (let trial = 0; trial < 36; trial++) {
     let cube = 0n;
     const regime = trial % 4;
 
