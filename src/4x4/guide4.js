@@ -1469,14 +1469,17 @@ export function curateStages4(guideData, stageOrder, options = {}) {
         }
       }
       const isPureStage = disturbedLater === 0;
+      const invGe = c.invGroupEffects?.[stageKey] || null;
       const headline = formatStageHeadline4(ge, meta, false);
-      const invHeadline = formatStageHeadline4(ge, meta, true);
+      const invHeadline = invGe
+        ? formatStageHeadline4(invGe, meta, false)
+        : formatStageHeadline4(ge, meta, true);
       const sideEffectNote =
         disturbedLaterNames.length > 0
           ? `Also disturbs later ${disturbedLaterNames.join(' & ')}`
           : null;
       const isSelfInverse =
-        ge.inPlace.length === 0 && ge.cycles.every((cyc) => cyc.length <= 2);
+        !invGe && ge.inPlace.length === 0 && ge.cycles.every((cyc) => cyc.length <= 2);
       const roleRank =
         tag === '3-cycle' || tag === 'swap'
           ? 0
@@ -1524,18 +1527,52 @@ export function curateStages4(guideData, stageOrder, options = {}) {
     if (primaryMover) pick(primaryMover);
 
     // 2. If stage is odd-permutation capable (wings, corners, blocks), ensure an odd mover is picked!
-    // Once a clean primary mover (e.g. 3-cycle) is already picked, any concise odd-parity
-    // mover (like 1m `2R` for 4x4x4 Cage wings) completes S_n without needing a 30m 2-swap.
+    // Balance raw length, structured trigger cost, and affected piece count so clean
+    // surgical 2-swaps beat messy 12-cycles when wings are solved last, while 1-3m
+    // Cage-order shortcuts (like `2R` or `L 2F' L'`) still win when centers come later.
+    let shortParityAlt = null;
     const hasOddInEligible = scored.some((c) => c.oddByGroup[stageKey]);
     const hasOddPicked = picked.some((c) => c.oddByGroup[stageKey]);
     if (hasOddInEligible && !hasOddPicked) {
       const oddCands = scored.filter((c) => c.oddByGroup[stageKey]);
-      oddCands.sort(
-        (a, b) =>
-          (a.rawMoves.length * 1.6 + a.disturbedLater * 3 + a.groupEffects[stageKey].affectedCount * 1.2) -
-          (b.rawMoves.length * 1.6 + b.disturbedLater * 3 + b.groupEffects[stageKey].affectedCount * 1.2),
-      );
-      if (oddCands[0]) pick(oddCands[0]);
+      const oddScore = (c) =>
+        c.groupEffects[stageKey].affectedCount * 5 +
+        c.cost * 0.8 +
+        c.rawMoves.length * 0.6 +
+        c.disturbedLater * 4;
+      oddCands.sort((a, b) => oddScore(a) - oddScore(b) || a.rawMoves.length - b.rawMoves.length);
+      if (oddCands[0]) {
+        const chosen = oddCands[0];
+        const aff = chosen.groupEffects[stageKey].affectedCount;
+        pick({
+          ...chosen,
+          isParityFix: true,
+          parityNote:
+            aff <= 2
+              ? 'Fixes odd parity (3-cycles alone stay even).'
+              : 'Fixes odd parity (3-cycles alone stay even; use before placing pieces or clean up with 3-cycles).',
+        });
+
+        // If a much shorter multi-piece parity shortcut also exists, surface it first in "+ show more"
+        const shortestOdd = oddCands
+          .slice()
+          .sort(
+            (a, b) =>
+              a.rawMoves.length - b.rawMoves.length ||
+              a.groupEffects[stageKey].affectedCount - b.groupEffects[stageKey].affectedCount,
+          )[0];
+        if (
+          shortestOdd &&
+          shortestOdd.exprText !== chosen.exprText &&
+          shortestOdd.rawMoves.length <= chosen.rawMoves.length * 0.65
+        ) {
+          shortParityAlt = {
+            ...shortestOdd,
+            isParityFix: true,
+            parityNote: 'Shorter odd-parity shortcut (best used before placing remaining pieces).',
+          };
+        }
+      }
     }
 
     // 3. If stage has pure orientation algs (corners / orientable blocks), pick best one
@@ -1676,6 +1713,7 @@ export function curateStages4(guideData, stageOrder, options = {}) {
       solvedAutomatically,
       algorithms: picked,
       eligiblePool: scored,
+      shortParityAlt,
       bsgsMissing: 0,
     });
 
@@ -1781,14 +1819,25 @@ export function curateStages4(guideData, stageOrder, options = {}) {
     }
   }
 
-  return stages.map(({ eligiblePool, ...rest }) => ({
-    ...rest,
-    extraAlgorithms: rest.solvedAutomatically
-      ? []
-      : eligiblePool
-          .filter((c) => !rest.algorithms.some((a) => a.exprText === c.exprText))
-          .slice(0, 8),
-  }));
+  return stages.map(({ eligiblePool, shortParityAlt, ...rest }) => {
+    if (rest.solvedAutomatically) {
+      return { ...rest, extraAlgorithms: [] };
+    }
+    const shownExprs = new Set(rest.algorithms.map((a) => a.exprText));
+    const extras = [];
+    if (shortParityAlt && !shownExprs.has(shortParityAlt.exprText)) {
+      extras.push(shortParityAlt);
+      shownExprs.add(shortParityAlt.exprText);
+    }
+    for (let i = 0; i < eligiblePool.length && extras.length < 8; i++) {
+      const c = eligiblePool[i];
+      if (!shownExprs.has(c.exprText)) {
+        extras.push(c);
+        shownExprs.add(c.exprText);
+      }
+    }
+    return { ...rest, extraAlgorithms: extras };
+  });
 }
 
 // --- Stage Order Optimization (Cage-Aware!) ---
@@ -2646,10 +2695,30 @@ export function buildGuideData4(inputCube, options = {}) {
   }
 
   // Materialize plain serializable candidate objects
+  const pureCenterGroupKeys = new Set();
+  for (let i = 0; i < decomp.pieces.length; i++) {
+    const p = decomp.pieces[i];
+    if (p.kind === 'center' || p.isPureCenterBlock) pureCenterGroupKeys.add(p.groupKey);
+  }
+
+  const canonicalCycleSig = (cycles) =>
+    cycles
+      .map((cyc) => {
+        let minIdx = 0;
+        for (let i = 1; i < cyc.length; i++) {
+          if (cyc[i] < cyc[minIdx]) minIdx = i;
+        }
+        return [...cyc.slice(minIdx), ...cyc.slice(0, minIdx)].join('>');
+      })
+      .sort()
+      .join('|');
+
   const candidates = survivors.map((s) => {
     const groupEffects = {};
     const oddByGroup = {};
+    let touchesColorCenter = false;
     for (const [gk, g] of s.pa.byGroup.entries()) {
+      if (pureCenterGroupKeys.has(gk)) touchesColorCenter = true;
       const cycles = g.cycles.map((ch) => ch.map((p) => p.name));
       const inPlace = g.inPlace.map((p) => p.name);
       const geObj = {
@@ -2676,6 +2745,31 @@ export function buildGuideData4(inputCube, options = {}) {
       if (odd) oddByGroup[gk] = 1;
     }
 
+    // For monochromatic-contracted center/pure-center stages, inverting the physical
+    // cycle (e.g. Nicklas Dbr -> Ufr -> Dbl) can change WHICH center slot on a face
+    // visibly changes color (Ufr <-> Dbl forward vs Ufr <-> Dbr inverted). Store exact
+    // `invGroupEffects` whenever it differs from simply reversing the forward cycles!
+    let invGroupEffects = null;
+    if (touchesColorCenter) {
+      const invPa = analyzeCompactPieceState4(invertCompact4(s.state), decomp);
+      for (const gk of pureCenterGroupKeys) {
+        const fwdGe = groupEffects[gk];
+        const invG = invPa.byGroup.get(gk);
+        if (!fwdGe || !invG) continue;
+        const invCycles = invG.cycles.map((ch) => ch.map((p) => p.name));
+        const revFwdCycles = fwdGe.cycles.map((cyc) => cyc.slice().reverse());
+        if (canonicalCycleSig(invCycles) !== canonicalCycleSig(revFwdCycles)) {
+          if (!invGroupEffects) invGroupEffects = {};
+          invGroupEffects[gk] = {
+            kind: invG.kind,
+            cycles: invCycles,
+            inPlace: invG.inPlace.map((p) => p.name),
+            affectedCount: invG.affectedCount,
+          };
+        }
+      }
+    }
+
     // Also compute exact corner twist vector (for diagnostics & GF(3) checks)
     let cornerTwistNonZero = false;
     if (groupEffects.corners) {
@@ -2690,7 +2784,7 @@ export function buildGuideData4(inputCube, options = {}) {
       }
     }
 
-    return {
+    const candObj = {
       exprText: formatExprText4(s.expr),
       invExprText: formatInvertedExprText4(s.expr),
       rawMoves: s.rawMoves,
@@ -2701,6 +2795,8 @@ export function buildGuideData4(inputCube, options = {}) {
       cornerTwistNonZero,
       perm72: compactStateToPerm72(s.state),
     };
+    if (invGroupEffects) candObj.invGroupEffects = invGroupEffects;
+    return candObj;
   });
 
   const autSymIds = auts.map((s) => s.id);

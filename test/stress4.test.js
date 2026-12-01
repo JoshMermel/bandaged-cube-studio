@@ -9,16 +9,25 @@ import {
   canDoTurn4,
   doTurn4,
   getUnblockedCuts4,
+  invertSequence4,
   isVisibleCubie4,
+  parseCubeHex4,
   popcount4,
   setBit4,
+  simplifySequence4,
 } from '../src/4x4/cube4.js';
 import {
+  analyzeCompactPieceState4,
   buildGuideData4,
   curateStages4,
   decomposeBandagedPieces4,
+  formatStageHeadline4,
 } from '../src/4x4/guide4.js';
-import { createSolvedFullState4, getFullStateAfterMoves4 } from '../src/4x4/cubie4.js';
+import {
+  createSolvedFullState4,
+  getCompactStateAfterMoves4,
+  getFullStateAfterMoves4,
+} from '../src/4x4/cubie4.js';
 import { analyzeShapespace4, findShortestPath4 } from '../src/4x4/solver4.js';
 import {
   CUBE_SYMMETRIES_4,
@@ -573,5 +582,55 @@ test('Adversarial 4x4x4 regressions: pure-center blocks, BSGS spanning, reordere
     assert.equal(centers.solvedAutomatically, true);
     assert.equal(centers.algorithms.length, 0);
     assert.equal(centers.trueGroupIndex, 1n);
+  }
+
+  // 5. Inverted 4x4x4 center algorithms (e.g. Nicklas 3-cycle contracted to visual 2-swap)
+  //    expose exact `invGroupEffects` and `invHeadline` matching the actual inverse stickers
+  {
+    const data = buildGuideData4(0n, { depth: 'fast' });
+    const stages = curateStages4(data, data.defaultStageOrder);
+    const centers = stages.find((s) => s.stageKey === 'centers');
+    const nicklas = centers.algorithms.find((a) => a.tag === 'swap');
+    assert.ok(nicklas, 'Expected center 2-swap on unbandaged 4x4x4');
+    assert.equal(nicklas.isSelfInverse, false, 'Center 3-cycle swap is not visually self-inverse');
+    assert.ok(nicklas.invGroupEffects?.centers, 'Expected exact invGroupEffects.centers');
+    const invMoves = simplifySequence4(invertSequence4(nicklas.rawMoves));
+    const invPa = analyzeCompactPieceState4(
+      getCompactStateAfterMoves4(invMoves),
+      decomposeBandagedPieces4(0n),
+    );
+    const actualInvNames = invPa.byGroup
+      .get('centers')
+      .cycles[0].map((p) => p.name)
+      .sort();
+    const storedInvNames = nicklas.invGroupEffects.centers.cycles[0].slice().sort();
+    assert.deepEqual(storedInvNames, actualInvNames);
+    const invHeadline = formatStageHeadline4(
+      nicklas.invGroupEffects.centers,
+      data.stageMeta.centers,
+      false,
+    );
+    assert.equal(nicklas.invHeadline, invHeadline);
+  }
+
+  // 6. Uppercase 0X prefix parses cleanly
+  assert.equal(parseCubeHex4('  0X0000fF  '), 0xffn);
+
+  // 7. 0x66a6606000000000000000000 with wings moved last picks a clean pure 2-wing swap
+  //    labeled as parity, and surfaces the shorter 12-cycle shortcut first in extraAlgorithms
+  {
+    const data = buildGuideData4(0x66a6606000000000000000000n, { depth: 'deep' });
+    assert.equal(data.status, 'ready');
+    const wingsLast = [...data.defaultStageOrder.filter((k) => k !== 'wings'), 'wings'];
+    const stages = curateStages4(data, wingsLast);
+    const wings = stages.find((s) => s.stageKey === 'wings');
+    assert.ok(wings, 'Expected wings stage');
+    assert.equal(wings.bsgsMissing, 0);
+    assert.equal(wings.trueGroupIndex, 1n);
+    const parityAlg = wings.algorithms.find((a) => a.isParityFix);
+    assert.ok(parityAlg, 'Expected explicit parity algorithm');
+    assert.equal(parityAlg.tag, 'swap', `Expected pure 2-wing swap, got ${parityAlg.tag}: ${parityAlg.exprText}`);
+    assert.ok(parityAlg.parityNote && parityAlg.parityNote.includes('parity'));
+    assert.ok(wings.extraAlgorithms[0]?.isParityFix, 'Expected shorter parity shortcut first in extras');
   }
 });

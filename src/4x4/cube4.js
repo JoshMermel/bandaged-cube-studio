@@ -908,7 +908,7 @@ export function formatCubeHex4(cube) {
 export function parseCubeHex4(text) {
   if (typeof text !== 'string') return null;
   const trimmed = text.trim();
-  if (!/^(0x)?[0-9a-fA-F]+$/.test(trimmed)) return null;
+  if (!/^(0x)?[0-9a-f]+$/i.test(trimmed)) return null;
   const normalized = trimmed.toLowerCase().startsWith('0x') ? trimmed : `0x${trimmed}`;
   try {
     const val = BigInt(normalized);

@@ -1049,19 +1049,20 @@ document.addEventListener('DOMContentLoaded', () => {
           const canvas = document.createElement('canvas');
           const postState = P.getStateAfterMoves(alg.rawMoves, 1);
           const stageGe = alg.groupEffects[stage.stageKey];
+          const invStageGe = alg.invGroupEffects?.[stage.stageKey] || null;
           const stageMetaObj = guideData.stageMeta[stage.stageKey];
           const cubieKeysByName = stageMetaObj?.pieceCubieKeysByName;
-          const buildHighlightKeys = (nameMap = null) => {
+          const buildHighlightKeys = (nameMap = null, ge = stageGe) => {
             const keys = new Set();
-            if (stageGe && cubieKeysByName) {
+            if (ge && cubieKeysByName) {
               const addName = (name) => {
                 const mapped = nameMap && nameMap[name] ? nameMap[name] : name;
                 for (const k of cubieKeysByName[mapped] || []) keys.add(k);
               };
-              for (const cyc of stageGe.cycles) {
+              for (const cyc of ge.cycles) {
                 for (const name of cyc) addName(name);
               }
-              for (const name of stageGe.inPlace) addName(name);
+              for (const name of ge.inPlace) addName(name);
             }
             return keys.size > 0 ? keys : null;
           };
@@ -1085,7 +1086,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
           const roleTag = document.createElement('span');
           roleTag.className = 'alg-role-tag';
-          roleTag.textContent = alg.isPure ? `${alg.tag} · pure` : alg.tag;
+          const roleParts = [alg.tag];
+          if (alg.isParityFix) roleParts.push('parity');
+          if (alg.isPure) roleParts.push('pure');
+          roleTag.textContent = roleParts.join(' · ');
 
           headlineRow.append(headline, roleTag);
 
@@ -1094,6 +1098,13 @@ document.addEventListener('DOMContentLoaded', () => {
           exprEl.textContent = alg.exprText;
 
           colInfo.append(headlineRow, exprEl);
+
+          if (alg.parityNote) {
+            const parityEl = document.createElement('div');
+            parityEl.className = 'alg-side-note';
+            parityEl.textContent = alg.parityNote;
+            colInfo.appendChild(parityEl);
+          }
 
           if (alg.sideEffectNote) {
             const sideEl = document.createElement('div');
@@ -1237,9 +1248,11 @@ document.addEventListener('DOMContentLoaded', () => {
             const activeExpr =
               !rawExpr.includes('[') && !rawExpr.includes('(') ? activeRawStr : rawExpr;
             exprEl.textContent = activeExpr;
+            const activeGe = isInverted && invStageGe ? invStageGe : stageGe;
+            const headlineInv = isInverted && !invStageGe;
             headline.textContent =
-              stageGe && stageMetaObj
-                ? P.formatStageHeadline(stageGe, stageMetaObj, isInverted, {
+              activeGe && stageMetaObj
+                ? P.formatStageHeadline(activeGe, stageMetaObj, headlineInv, {
                     nameMap: variant.nameMap,
                     mirrorTwists: variant.sym.isMirror,
                   })
@@ -1258,7 +1271,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             if (twz) twz.href = P.twizzleUrl(activeExpr);
             preview3d.setState(P.getStateAfterMoves(activeMoves, 1), {
-              highlightHomeKeys: buildHighlightKeys(variant.nameMap),
+              highlightHomeKeys: buildHighlightKeys(variant.nameMap, activeGe),
               recenter,
             });
             if (invertBtn) invertBtn.textContent = isInverted ? 'original' : 'invert';
