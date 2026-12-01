@@ -1,7 +1,7 @@
 {
   "name": "Bandaged Cube Studio",
   "short_name": "Bandaged Cube",
-  "description": "Shape-restoration solver and stage-by-stage solving guide generator for bandaged 3×3×3 Rubik's cubes.",
+  "description": "Shape-restoration solver and stage-by-stage solving guide generator for bandaged 3×3×3 and 4×4×4 Rubik's cubes.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

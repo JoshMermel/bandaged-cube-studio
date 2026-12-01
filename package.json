@@ -1,7 +1,7 @@
 {
   "name": "bandaged-cube-studio",
   "version": "1.0.0",
-  "description": "Shape-restoration solver and stage-by-stage solving guide generator for arbitrary bandaged 3x3x3 Rubik's cubes",
+  "description": "Shape-restoration solver and stage-by-stage solving guide generator for arbitrary bandaged 3x3x3 and 4x4x4 Rubik's cubes",
   "type": "module",
   "scripts": {
     "test": "node --test"

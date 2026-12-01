@@ -709,13 +709,13 @@ export class Cube3DPlayer {
   }
 
   _bindPointerEvents() {
-    this.canvas.addEventListener('pointerdown', (e) => {
+    this._onPointerDown = (e) => {
       this._drag = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
       this.canvas.setPointerCapture(e.pointerId);
       this.canvas.classList.add('is-dragging');
-    });
+    };
 
-    this.canvas.addEventListener('pointermove', (e) => {
+    this._onPointerMove = (e) => {
       if (!this._drag || this._drag.pointerId !== e.pointerId) return;
       const dx = e.clientX - this._drag.x;
       const dy = e.clientY - this._drag.y;
@@ -725,15 +725,33 @@ export class Cube3DPlayer {
       this.yaw += dx * 0.01;
       this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch + dy * 0.01));
       this.render();
-    });
+    };
 
-    const endDrag = (e) => {
+    this._onPointerUp = (e) => {
       if (!this._drag || this._drag.pointerId !== e.pointerId) return;
       this._drag = null;
       this.canvas.classList.remove('is-dragging');
     };
-    this.canvas.addEventListener('pointerup', endDrag);
-    this.canvas.addEventListener('pointercancel', endDrag);
+    this.canvas.addEventListener('pointerdown', this._onPointerDown);
+    this.canvas.addEventListener('pointermove', this._onPointerMove);
+    this.canvas.addEventListener('pointerup', this._onPointerUp);
+    this.canvas.addEventListener('pointercancel', this._onPointerUp);
+  }
+
+  destroy() {
+    this.pause();
+    if (this._rafId !== null) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+    if (this._resizeObserver) {
+      this._resizeObserver.disconnect();
+      this._resizeObserver = null;
+    }
+    this.canvas.removeEventListener('pointerdown', this._onPointerDown);
+    this.canvas.removeEventListener('pointermove', this._onPointerMove);
+    this.canvas.removeEventListener('pointerup', this._onPointerUp);
+    this.canvas.removeEventListener('pointercancel', this._onPointerUp);
   }
 
   resetCamera() {

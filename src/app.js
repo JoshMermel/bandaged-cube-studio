@@ -1,4 +1,4 @@
-// Application controller for Bandaged Cube Studio.
+// Application controller for Bandaged Cube Studio (3x3x3 and 4x4x4).
 // Shared solved puzzle at the top feeds both:
 //   1. Restore Shape (cubeshape shortest-path solver + 3D step player)
 //   2. Solving Guide (auto-synthesized, stage-ordered structured sequences)
@@ -34,7 +34,168 @@ import {
   describeCubeSymmetries,
 } from './symmetry.js';
 
+import {
+  CUTS_4,
+  bondBetweenCubies4,
+  canDoTurn4,
+  doTurn4,
+  formatCubeHex4,
+  getUnblockedCuts4,
+  invertSequence4,
+  isVisibleCubie4,
+  parseCubeHex4,
+  popcount4,
+  setBit4,
+  simplifySequence4,
+  twizzleUrl4,
+} from './4x4/cube4.js';
+import {
+  Cube3DPlayer4,
+  attachDraggableCube3D4,
+  createSolvedFullState4,
+  getFullStateAfterMoves4,
+} from './4x4/cube3d4.js';
+import { conjugateFullState4 } from './4x4/cubie4.js';
+import { curateStages4, formatStageHeadline4 } from './4x4/guide4.js';
+import { CubeNet4 } from './4x4/net-ui4.js';
+import { analyzeShapespace4 } from './4x4/solver4.js';
+import {
+  CUBE_SYMMETRIES_4,
+  applySymmetryToExpr4,
+  applySymmetryToSequence4,
+  buildPieceNameSymMap4,
+  describeCubeSymmetries4,
+} from './4x4/symmetry4.js';
+
 const EXPLORER_MAX_STATES = 500;
+
+function bondBox4(xs, ys, zs) {
+  let cube = 0n;
+  const coords = [];
+  for (const x of xs) {
+    for (const y of ys) {
+      for (const z of zs) {
+        if (isVisibleCubie4(x, y, z)) coords.push([x, y, z]);
+      }
+    }
+  }
+  for (let i = 0; i < coords.length; i++) {
+    for (let j = i + 1; j < coords.length; j++) {
+      const b = bondBetweenCubies4(coords[i], coords[j]);
+      if (b >= 0) cube = setBit4(cube, b, true);
+    }
+  }
+  return cube;
+}
+
+const PRESETS_4X4 = Object.freeze([
+  {
+    name: 'Ai Cube',
+    cube:
+      bondBox4([1, 3], [1, 3], [1, 3]) |
+      bondBox4([-3, -1], [1, 3], [-3, -1]) |
+      bondBox4([-3, -1], [-3, -1], [1, 3]) |
+      bondBox4([1, 3], [-3, -1], [-3, -1]),
+  },
+  {
+    name: 'Fuse (2×2×2)',
+    cube: bondBox4([-3, -1], [-3, -1], [-3, -1]),
+  },
+  {
+    name: 'Fused Centers',
+    cube:
+      bondBox4([3], [-1, 1], [-1, 1]) |
+      bondBox4([-3], [-1, 1], [-1, 1]) |
+      bondBox4([-1, 1], [3], [-1, 1]) |
+      bondBox4([-1, 1], [-3], [-1, 1]) |
+      bondBox4([-1, 1], [-1, 1], [3]) |
+      bondBox4([-1, 1], [-1, 1], [-3]),
+  },
+  {
+    name: '4 Slabs',
+    cube:
+      bondBox4([-3, -1], [-3, -1], [-3]) |
+      bondBox4([1, 3], [-3, -1], [-3]) |
+      bondBox4([-3, -1], [1, 3], [3]) |
+      bondBox4([1, 3], [1, 3], [3]),
+  },
+]);
+
+const PUZZLES = {
+  '3x3': {
+    id: '3x3',
+    turnMoves: FACES,
+    wideBreakIndex: -1,
+    totalCuts: 6,
+    cutUnit: 'faces',
+    setupHint:
+      'Click seams on the net to bandage adjacent pieces, click centers to lock them to the core, or paste a hex code. Both tools below automatically use this solved shape.',
+    footerNotationHtml:
+      'Face buttons below a net apply CW turns (<code>Shift+click</code> or right-click for CCW). Notation: <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times, <code>M/E/S</code> = middle slices, <code>↻</code>/<code>↺</code> = CW/CCW corner twist.',
+    presets: [],
+    canDoTurn,
+    doTurn,
+    formatCubeHex,
+    parseCubeHex,
+    popcount,
+    getUnblockedCount: (s) => getUnblockedFaces(s).length,
+    invertSequence,
+    simplifySequence,
+    twizzleUrl,
+    explorerUrl,
+    analyzeShapespace: (s) => analyzeShapespace(s, { maxNodes: EXPLORER_MAX_STATES }),
+    createNet: (el, opts) => new CubeNet(el, opts),
+    createPlayer: (canvas, opts) => new Cube3DPlayer(canvas, opts),
+    attachDraggable3D: attachDraggableCube3D,
+    createSolvedState,
+    getStateAfterMoves,
+    conjugateCubeState,
+    symmetries: CUBE_SYMMETRIES,
+    applySymmetryToSequence,
+    applySymmetryToExpr,
+    buildPieceNameSymMap,
+    describeCubeSymmetries,
+    curateStages,
+    formatStageHeadline,
+  },
+  '4x4': {
+    id: '4x4',
+    turnMoves: CUTS_4,
+    wideBreakIndex: 6, // separator between B L U R D F and Rw Uw Fw
+    totalCuts: 9,
+    cutUnit: 'cuts',
+    setupHint:
+      'Click seams on the 4×4 net to bandage adjacent pieces, or paste a 108-bit hex code. Both tools below automatically use this solved shape.',
+    footerNotationHtml:
+      'Cut buttons below a net apply CW turns (<code>Shift+click</code> or right-click for CCW). Notation: <code>Rw/Uw/Fw</code> = 2-layer wide turns, <code>2R/2L/2U/2D/2F/2B</code> = inner single slices, <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times.',
+    presets: PRESETS_4X4,
+    canDoTurn: canDoTurn4,
+    doTurn: doTurn4,
+    formatCubeHex: formatCubeHex4,
+    parseCubeHex: parseCubeHex4,
+    popcount: popcount4,
+    getUnblockedCount: (s) => getUnblockedCuts4(s).length,
+    invertSequence: invertSequence4,
+    simplifySequence: simplifySequence4,
+    twizzleUrl: twizzleUrl4,
+    explorerUrl: null,
+    analyzeShapespace: (s) =>
+      analyzeShapespace4(s, { ignoreOrientation: true, maxNodes: EXPLORER_MAX_STATES }),
+    createNet: (el, opts) => new CubeNet4(el, opts),
+    createPlayer: (canvas, opts) => new Cube3DPlayer4(canvas, opts),
+    attachDraggable3D: attachDraggableCube3D4,
+    createSolvedState: createSolvedFullState4,
+    getStateAfterMoves: getFullStateAfterMoves4,
+    conjugateCubeState: conjugateFullState4,
+    symmetries: CUBE_SYMMETRIES_4,
+    applySymmetryToSequence: applySymmetryToSequence4,
+    applySymmetryToExpr: applySymmetryToExpr4,
+    buildPieceNameSymMap: buildPieceNameSymMap4,
+    describeCubeSymmetries: describeCubeSymmetries4,
+    curateStages: curateStages4,
+    formatStageHeadline: formatStageHeadline4,
+  },
+};
 
 class WorkerRunner {
   constructor() {
@@ -64,7 +225,7 @@ class WorkerRunner {
     }
   }
 
-  run(type, payload, onProgress = null) {
+  run(type, payload, onProgress = null, onPartial = null) {
     if (this.activeReject) {
       this.cancel();
     }
@@ -80,6 +241,8 @@ class WorkerRunner {
         if (msg.id !== id) return;
         if (msg.type === 'progress') {
           if (onProgress) onProgress(msg.progress);
+        } else if (msg.type === 'partial') {
+          if (onPartial) onPartial(msg.result);
         } else if (msg.type === 'result') {
           this.activeReject = null;
           resolve(msg.result);
@@ -101,7 +264,7 @@ class WorkerRunner {
 }
 
 /**
- * Wires a cube net + B L U R D F face-turn buttons + hex input + Copy + Clear.
+ * Wires a puzzle-switchable cube net + turn buttons + hex input + Copy + Clear.
  */
 function createCubeEditor({
   netEl,
@@ -110,53 +273,71 @@ function createCubeEditor({
   copyBtnEl,
   clearBtnEl,
   label,
+  initialPuzzle,
   initialState = 0n,
   onChange,
 }) {
-  const turnButtons = new Map();
-  for (const face of FACES) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'turn-chip';
-    btn.textContent = face;
-    btn.title = `Turn ${face} CW (Shift+click or right-click for ${face}')`;
-
-    btn.addEventListener('click', (e) => {
-      const state = net.getState();
-      if (!canDoTurn(state, face)) return;
-      net.setState(doTurn(state, e.shiftKey ? `${face}'` : face));
-    });
-
-    btn.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      const state = net.getState();
-      if (!canDoTurn(state, face)) return;
-      net.setState(doTurn(state, `${face}'`));
-    });
-
-    turnButtons.set(face, btn);
-    turnsEl.appendChild(btn);
-  }
+  let P = initialPuzzle;
+  let net = null;
+  let turnButtons = new Map();
 
   function syncChrome(state) {
-    hexInputEl.value = formatCubeHex(state);
+    hexInputEl.value = P.formatCubeHex(state);
     hexInputEl.classList.remove('is-invalid');
-    for (const face of FACES) {
-      turnButtons.get(face).disabled = !canDoTurn(state, face);
+    for (const mv of P.turnMoves) {
+      const btn = turnButtons.get(mv);
+      if (btn) btn.disabled = !P.canDoTurn(state, mv);
     }
   }
 
-  const net = new CubeNet(netEl, {
-    initialState,
-    label,
-    onChange: (state) => {
-      syncChrome(state);
-      if (onChange) onChange(state);
-    },
-  });
+  function mountPuzzle(nextPuzzle, nextState) {
+    P = nextPuzzle;
+    turnsEl.replaceChildren();
+    turnButtons = new Map();
+
+    P.turnMoves.forEach((mv, idx) => {
+      if (P.wideBreakIndex > 0 && idx === P.wideBreakIndex) {
+        const sep = document.createElement('span');
+        sep.className = 'turn-sep';
+        sep.setAttribute('aria-hidden', 'true');
+        turnsEl.appendChild(sep);
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = mv.length > 1 ? 'turn-chip is-wide' : 'turn-chip';
+      btn.textContent = mv;
+      btn.title = `Turn ${mv} CW (Shift+click or right-click for ${mv}')`;
+
+      btn.addEventListener('click', (e) => {
+        const state = net.getState();
+        if (!P.canDoTurn(state, mv)) return;
+        net.setState(P.doTurn(state, e.shiftKey ? `${mv}'` : mv));
+      });
+
+      btn.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        const state = net.getState();
+        if (!P.canDoTurn(state, mv)) return;
+        net.setState(P.doTurn(state, `${mv}'`));
+      });
+
+      turnButtons.set(mv, btn);
+      turnsEl.appendChild(btn);
+    });
+
+    net = P.createNet(netEl, {
+      initialState: nextState,
+      label,
+      onChange: (state) => {
+        syncChrome(state);
+        if (onChange) onChange(state);
+      },
+    });
+    syncChrome(net.getState());
+  }
 
   function commitHexInput() {
-    const parsed = parseCubeHex(hexInputEl.value);
+    const parsed = P.parseCubeHex(hexInputEl.value);
     if (parsed === null) {
       hexInputEl.classList.add('is-invalid');
       return;
@@ -165,7 +346,7 @@ function createCubeEditor({
     if (parsed !== net.getState()) {
       net.setState(parsed);
     } else {
-      hexInputEl.value = formatCubeHex(parsed);
+      hexInputEl.value = P.formatCubeHex(parsed);
     }
   }
 
@@ -178,13 +359,13 @@ function createCubeEditor({
   });
   hexInputEl.addEventListener('blur', commitHexInput);
   hexInputEl.addEventListener('input', () => {
-    const parsed = parseCubeHex(hexInputEl.value);
+    const parsed = P.parseCubeHex(hexInputEl.value);
     hexInputEl.classList.toggle('is-invalid', hexInputEl.value.trim() !== '' && parsed === null);
   });
 
   copyBtnEl.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(formatCubeHex(net.getState()));
+      await navigator.clipboard.writeText(P.formatCubeHex(net.getState()));
       copyBtnEl.textContent = 'Copied';
       setTimeout(() => {
         copyBtnEl.textContent = 'Copy';
@@ -198,13 +379,16 @@ function createCubeEditor({
     net.setState(0n);
   });
 
-  syncChrome(net.getState());
+  mountPuzzle(initialPuzzle, initialState);
 
   return {
     getState: () => net.getState(),
     setState: (state, opts) => {
       net.setState(state, opts);
       syncChrome(net.getState());
+    },
+    setPuzzle: (nextPuzzle, nextState) => {
+      mountPuzzle(nextPuzzle, nextState);
     },
   };
 }
@@ -222,32 +406,42 @@ function createPlayerUI({
   speedSelect,
   stepLabelEl,
   twizzleLinkEl,
+  initialPuzzle,
 }) {
+  let P = initialPuzzle;
   let currentMoves = [];
+  let player = null;
 
-  const player = new Cube3DPlayer(canvasEl, {
-    onStepChange: ({ stepIndex, totalSteps, playing }) => {
-      btnPlay.textContent = playing ? '⏸ Pause' : '▶ Play';
-      stepLabelEl.textContent = `${stepIndex} / ${totalSteps}`;
+  function mountPlayer(nextPuzzle) {
+    if (player && typeof player.destroy === 'function') {
+      player.destroy();
+    }
+    P = nextPuzzle;
+    player = P.createPlayer(canvasEl, {
+      onStepChange: ({ stepIndex, totalSteps, playing }) => {
+        btnPlay.textContent = playing ? '⏸ Pause' : '▶ Play';
+        stepLabelEl.textContent = `${stepIndex} / ${totalSteps}`;
 
-      const chips = tokensEl.children;
-      for (let i = 0; i < chips.length; i++) {
-        chips[i].classList.toggle('is-done', i < stepIndex);
-        chips[i].classList.toggle('is-current', i === stepIndex && stepIndex < totalSteps);
-      }
-    },
-  });
+        const chips = tokensEl.children;
+        for (let i = 0; i < chips.length; i++) {
+          chips[i].classList.toggle('is-done', i < stepIndex);
+          chips[i].classList.toggle('is-current', i === stepIndex && stepIndex < totalSteps);
+        }
+      },
+    });
+    player.setSpeed(speedSelect.value);
+  }
 
-  resetCamBtn.addEventListener('click', () => player.resetCamera());
-  btnStart.addEventListener('click', () => player.goToStep(0));
-  btnPrev.addEventListener('click', () => player.stepBackward());
-  btnPlay.addEventListener('click', () => player.togglePlay());
-  btnNext.addEventListener('click', () => player.stepForward());
-  btnEnd.addEventListener('click', () => player.goToStep(currentMoves.length));
-  speedSelect.addEventListener('change', () => player.setSpeed(speedSelect.value));
+  resetCamBtn.addEventListener('click', () => player?.resetCamera());
+  btnStart.addEventListener('click', () => player?.goToStep(0));
+  btnPrev.addEventListener('click', () => player?.stepBackward());
+  btnPlay.addEventListener('click', () => player?.togglePlay());
+  btnNext.addEventListener('click', () => player?.stepForward());
+  btnEnd.addEventListener('click', () => player?.goToStep(currentMoves.length));
+  speedSelect.addEventListener('change', () => player?.setSpeed(speedSelect.value));
 
   function setBaseShape(bondBits) {
-    player.setBaseShape(bondBits);
+    player?.setBaseShape(bondBits);
   }
 
   function loadAlgorithm(moves) {
@@ -258,7 +452,7 @@ function createPlayerUI({
       tokensEl.hidden = true;
       controlsEl.hidden = true;
       twizzleLinkEl.hidden = true;
-      player.setAlgorithm([], { autoplay: false });
+      player?.setAlgorithm([], { autoplay: false });
       return;
     }
 
@@ -268,36 +462,54 @@ function createPlayerUI({
       btn.className = 'move-token';
       btn.textContent = move;
       btn.title = `Jump after move ${idx + 1} (${move})`;
-      btn.addEventListener('click', () => player.goToStep(idx + 1));
+      btn.addEventListener('click', () => player?.goToStep(idx + 1));
       tokensEl.appendChild(btn);
     });
 
     tokensEl.hidden = false;
     controlsEl.hidden = false;
-    twizzleLinkEl.href = twizzleUrl(currentMoves);
+    twizzleLinkEl.href = P.twizzleUrl(currentMoves);
     twizzleLinkEl.hidden = false;
 
-    player.setAlgorithm(currentMoves, { autoplay: false });
+    player?.setAlgorithm(currentMoves, { autoplay: false });
   }
 
-  return { player, setBaseShape, loadAlgorithm };
+  mountPlayer(initialPuzzle);
+
+  return {
+    getPlayer: () => player,
+    setPuzzle: (nextPuzzle, baseShape) => {
+      mountPlayer(nextPuzzle);
+      setBaseShape(baseShape);
+      loadAlgorithm([]);
+    },
+    setBaseShape,
+    loadAlgorithm,
+  };
 }
 
 function readUrlState() {
   const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  const puzzleId = params.get('p') === '4' || params.get('p') === '4x4' ? '4x4' : '3x3';
+  const P = PUZZLES[puzzleId];
+  const solved = P.parseCubeHex(params.get('s') || '') ?? 0n;
+  const scrambled = P.parseCubeHex(params.get('c') || '') ?? null;
   return {
+    puzzleId,
     tab: params.get('tab') === 'restore' ? 'restore' : 'guide',
-    solved: parseCubeHex(params.get('s') || '') ?? 0n,
-    scrambled: parseCubeHex(params.get('c') || '') ?? null,
+    solved,
+    scrambled,
   };
 }
 
-function writeUrlState({ tab, solved, scrambled }) {
+function writeUrlState({ puzzleId, tab, solved, scrambled }) {
+  const P = PUZZLES[puzzleId];
   const params = new URLSearchParams();
+  if (puzzleId === '4x4') params.set('p', '4');
   params.set('tab', tab);
-  if (solved !== 0n) params.set('s', formatCubeHex(solved));
+  if (solved !== 0n) params.set('s', P.formatCubeHex(solved));
   if (tab === 'restore' && scrambled !== solved) {
-    params.set('c', formatCubeHex(scrambled));
+    params.set('c', P.formatCubeHex(scrambled));
   }
   const nextHash = `#${params.toString()}`;
   if (window.location.hash !== nextHash) {
@@ -307,8 +519,29 @@ function writeUrlState({ tab, solved, scrambled }) {
 
 document.addEventListener('DOMContentLoaded', () => {
   const initial = readUrlState();
+  let activePuzzleId = initial.puzzleId;
+  let P = PUZZLES[activePuzzleId];
   let activeTab = initial.tab;
   let solvedCube = initial.solved;
+
+  // Remember each puzzle's solved & scrambled state across switcher toggles
+  const savedStateByPuzzle = {
+    '3x3': {
+      solved: activePuzzleId === '3x3' ? initial.solved : 0n,
+      scrambled: activePuzzleId === '3x3' ? (initial.scrambled ?? initial.solved) : 0n,
+    },
+    '4x4': {
+      solved: activePuzzleId === '4x4' ? initial.solved : 0n,
+      scrambled: activePuzzleId === '4x4' ? (initial.scrambled ?? initial.solved) : 0n,
+    },
+  };
+
+  // --- Puzzle Switcher Controls ---
+  const puzzleBtn3 = document.getElementById('puzzle-btn-3x3');
+  const puzzleBtn4 = document.getElementById('puzzle-btn-4x4');
+  const setupHintEl = document.getElementById('setup-hint');
+  const presetsEl = document.getElementById('solved-presets');
+  const footerNotationEl = document.getElementById('footer-notation');
 
   // --- Shared Solved Puzzle Editor ---
   const solvedHexBadge = document.getElementById('solved-hex-badge');
@@ -318,25 +551,48 @@ document.addEventListener('DOMContentLoaded', () => {
   const solvedEditorEl = document.getElementById('solved-editor');
   const solved3dHost = document.getElementById('solved-3d-host');
 
+  function renderPresets() {
+    presetsEl.replaceChildren();
+    if (!P.presets || P.presets.length === 0) {
+      presetsEl.hidden = true;
+      return;
+    }
+    const label = document.createElement('span');
+    label.textContent = 'Presets:';
+    presetsEl.appendChild(label);
+
+    for (const preset of P.presets) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-link';
+      btn.textContent = preset.name;
+      btn.addEventListener('click', () => {
+        solvedEditor.setState(preset.cube);
+      });
+      presetsEl.appendChild(btn);
+    }
+    presetsEl.hidden = false;
+  }
+
   function renderSolvedPreview(state) {
-    solvedHexBadge.textContent = formatCubeHex(state);
-    const bonds = popcount(state);
-    const free = getUnblockedFaces(state).length;
-    const shapeStats = analyzeShapespace(state, { maxNodes: EXPLORER_MAX_STATES });
+    solvedHexBadge.textContent = P.formatCubeHex(state);
+    const bonds = P.popcount(state);
+    const free = P.getUnblockedCount(state);
+    const shapeStats = P.analyzeShapespace(state);
     const shapeText = shapeStats.isExact
       ? ` · ${shapeStats.componentSize} ${shapeStats.componentSize === 1 ? 'shape' : 'shapes'}`
       : '';
-    solvedBrief.textContent = `${bonds} ${bonds === 1 ? 'bond' : 'bonds'} · ${free}/6 faces free${shapeText}`;
+    solvedBrief.textContent = `${bonds} ${bonds === 1 ? 'bond' : 'bonds'} · ${free}/${P.totalCuts} ${P.cutUnit} free${shapeText}`;
 
-    const canExplore = shapeStats.isExact && shapeStats.componentSize >= 2;
+    const canExplore = Boolean(P.explorerUrl) && shapeStats.isExact && shapeStats.componentSize >= 2;
     solvedExplorerLink.hidden = !canExplore;
     if (canExplore) {
-      solvedExplorerLink.href = explorerUrl(state);
+      solvedExplorerLink.href = P.explorerUrl(state);
     }
 
     solved3dHost.replaceChildren();
     const canvas = document.createElement('canvas');
-    attachDraggableCube3D(canvas, createSolvedState(), state, {
+    P.attachDraggable3D(canvas, P.createSolvedState(), state, {
       width: 176,
       height: 152,
       dimUntouched: false,
@@ -371,6 +627,7 @@ document.addEventListener('DOMContentLoaded', () => {
     speedSelect: document.getElementById('cs-speed'),
     stepLabelEl: document.getElementById('cs-step-label'),
     twizzleLinkEl: document.getElementById('cs-twizzle-link'),
+    initialPuzzle: P,
   });
 
   const csEditor = createCubeEditor({
@@ -380,8 +637,10 @@ document.addEventListener('DOMContentLoaded', () => {
     copyBtnEl: document.getElementById('cs-copy'),
     clearBtnEl: document.getElementById('cs-clear'),
     label: 'Current scrambled shape',
-    initialState: initial.scrambled ?? 0n,
+    initialPuzzle: P,
+    initialState: initial.scrambled ?? initial.solved,
     onChange: (state) => {
+      savedStateByPuzzle[activePuzzleId].scrambled = state;
       csPlayerUI.setBaseShape(state);
       scheduleRestoreSolve();
       syncUrl();
@@ -408,6 +667,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function runRestoreSolve() {
+    const puzzleAtStart = activePuzzleId;
     const scrambled = csEditor.getState();
     const target = solvedCube;
 
@@ -417,22 +677,32 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const res = await csRunner.run(
         'cubeshape',
-        { cube1: scrambled.toString(), cube2: target.toString() },
+        {
+          puzzle: puzzleAtStart,
+          cube1: scrambled.toString(),
+          cube2: target.toString(),
+        },
         ({ depth, visited }) => {
           csStatusEl.textContent = `depth ${depth} (${visited.toLocaleString()} states)`;
         },
       );
 
       csCancelBtn.hidden = true;
-      if (scrambled !== csEditor.getState() || target !== solvedCube) return;
+      if (puzzleAtStart !== activePuzzleId || scrambled !== csEditor.getState() || target !== solvedCube) {
+        return;
+      }
 
       csPlayerUI.setBaseShape(scrambled);
+      const isRotated = Boolean(res.targetRotIdx && res.targetRotIdx !== 0);
       if (res.status === 'equal') {
         csStatusEl.textContent = '';
-        csResultEl.textContent = 'Already in solved shape';
+        csResultEl.textContent = isRotated
+          ? 'Already in solved shape (rotated)'
+          : 'Already in solved shape';
         csPlayerUI.loadAlgorithm([]);
       } else if (res.status === 'found') {
-        csStatusEl.textContent = `${res.moves.length} ${res.moves.length === 1 ? 'move' : 'moves'}`;
+        const moveText = `${res.moves.length} ${res.moves.length === 1 ? 'move' : 'moves'}`;
+        csStatusEl.textContent = isRotated ? `${moveText} · rotated` : moveText;
         csResultEl.textContent = res.moves.join(' ');
         csPlayerUI.loadAlgorithm(res.moves);
       } else {
@@ -462,24 +732,34 @@ document.addEventListener('DOMContentLoaded', () => {
   let guideData = null;
   let stageOrder = [];
   let guideCubeBuiltFor = null;
+  let guidePuzzleBuiltFor = null;
+
+  let guideRefining = false;
 
   guideCancelBtn.addEventListener('click', () => {
     clearTimeout(guideTimer);
     guideRunner.cancel();
     guideCancelBtn.hidden = true;
-    guideStatusEl.textContent = 'Search cancelled.';
+    guideRefining = false;
+    if (guideData) {
+      renderGuide();
+    } else {
+      guideStatusEl.textContent = 'Search cancelled.';
+    }
   });
 
   function scheduleGuideBuild() {
     clearTimeout(guideTimer);
     guideRunner.cancel();
     guideCancelBtn.hidden = true;
+    guideRefining = false;
     guideFixedNoteEl.hidden = true;
     guidePreviewNoteEl.hidden = true;
     guideSymNoteEl.hidden = true;
     guideData = null;
     stageOrder = [];
     guideCubeBuiltFor = null;
+    guidePuzzleBuiltFor = null;
     guideStagesEl.replaceChildren();
 
     if (activeTab !== 'guide') {
@@ -492,34 +772,52 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function runGuideBuild() {
+    const puzzleAtStart = activePuzzleId;
     const cube = solvedCube;
+    const useProgressive = puzzleAtStart === '4x4';
     guideCancelBtn.hidden = false;
+    guideRefining = false;
     guideStatusEl.textContent = 'Analyzing puzzle…';
 
     try {
       const data = await guideRunner.run(
         'guide',
-        { cube: cube.toString() },
+        { puzzle: puzzleAtStart, cube: cube.toString(), progressive: useProgressive },
         ({ detail }) => {
-          guideStatusEl.textContent = detail;
+          if (!guideRefining) guideStatusEl.textContent = detail;
+        },
+        (fastData) => {
+          if (puzzleAtStart !== activePuzzleId || cube !== solvedCube) return;
+          guideData = fastData;
+          guideCubeBuiltFor = cube;
+          guidePuzzleBuiltFor = puzzleAtStart;
+          stageOrder = fastData.defaultStageOrder ? fastData.defaultStageOrder.slice() : [];
+          guideRefining = true;
+          renderGuide();
         },
       );
 
       guideCancelBtn.hidden = true;
-      if (cube !== solvedCube) return;
+      guideRefining = false;
+      if (puzzleAtStart !== activePuzzleId || cube !== solvedCube) return;
 
+      const prevOrder = stageOrder;
       guideData = data;
       guideCubeBuiltFor = cube;
+      guidePuzzleBuiltFor = puzzleAtStart;
       stageOrder =
-        stageOrder.length === data.defaultStageOrder.length &&
-        stageOrder.every((k) => data.defaultStageOrder.includes(k))
-          ? stageOrder
-          : data.defaultStageOrder.slice();
+        prevOrder.length === (data.defaultStageOrder?.length || 0) &&
+        prevOrder.every((k) => data.defaultStageOrder.includes(k))
+          ? prevOrder
+          : data.defaultStageOrder
+            ? data.defaultStageOrder.slice()
+            : [];
 
       renderGuide();
     } catch (err) {
       if (err.name === 'AbortError') return;
       guideCancelBtn.hidden = true;
+      guideRefining = false;
       guideStatusEl.textContent = `Error: ${err.message}`;
     }
   }
@@ -540,15 +838,16 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    const stages = curateStages(guideData, stageOrder);
+    const stages = P.curateStages(guideData, stageOrder);
     const totalShown = stages.reduce((acc, s) => acc + s.algorithms.length, 0);
 
     guideStatusEl.textContent =
       `${stages.length} solving ${stages.length === 1 ? 'stage' : 'stages'} · ` +
-      `${totalShown} curated ${totalShown === 1 ? 'sequence' : 'sequences'}`;
+      `${totalShown} curated ${totalShown === 1 ? 'sequence' : 'sequences'}` +
+      (guideRefining ? ' · refining…' : '');
     guidePreviewNoteEl.hidden = totalShown === 0;
 
-    const symInfo = describeCubeSymmetries(guideData.autSymIds);
+    const symInfo = P.describeCubeSymmetries(guideData.autSymIds);
     if (symInfo && totalShown > 0) {
       guideSymNoteEl.textContent = symInfo.summary;
       guideSymNoteEl.hidden = false;
@@ -564,6 +863,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const cube = guideData.cubeHex ? BigInt(guideData.cubeHex) : guideCubeBuiltFor;
+    const SYMS = P.symmetries;
 
     stages.forEach((stage, sIdx) => {
       const sec = document.createElement('section');
@@ -577,7 +877,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const h3 = document.createElement('h3');
       h3.className = 'stage-title';
-      h3.textContent = `Stage ${sIdx + 1}: ${stage.title}`;
+      h3.textContent = `Stage ${sIdx + 1}: ${stage.title || stage.label}`;
 
       const countSpan = document.createElement('span');
       countSpan.className = 'mono-meta';
@@ -633,11 +933,10 @@ document.addEventListener('DOMContentLoaded', () => {
           const li = document.createElement('li');
           li.className = isExtra ? 'guide-alg-item is-extra-alg' : 'guide-alg-item';
 
-          // Left: muted-gray 3D draggable cube highlighting ONLY moved pieces in this stage
           const col3d = document.createElement('div');
           col3d.className = 'alg-3d-col';
           const canvas = document.createElement('canvas');
-          const postState = getStateAfterMoves(alg.rawMoves, 1);
+          const postState = P.getStateAfterMoves(alg.rawMoves, 1);
           const stageGe = alg.groupEffects[stage.stageKey];
           const stageMetaObj = guideData.stageMeta[stage.stageKey];
           const cubieKeysByName = stageMetaObj?.pieceCubieKeysByName;
@@ -655,7 +954,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             return keys.size > 0 ? keys : null;
           };
-          const preview3d = attachDraggableCube3D(canvas, postState, cube, {
+          const preview3d = P.attachDraggable3D(canvas, postState, cube, {
             width: 146,
             height: 124,
             dimUntouched: true,
@@ -663,7 +962,6 @@ document.addEventListener('DOMContentLoaded', () => {
           });
           col3d.appendChild(canvas);
 
-          // Right: plain-English description + structured notation + invert/mirror/expand/copy
           const colInfo = document.createElement('div');
           colInfo.className = 'alg-info-col';
 
@@ -696,8 +994,8 @@ document.addEventListener('DOMContentLoaded', () => {
           const actionsRow = document.createElement('div');
           actionsRow.className = 'alg-actions-row';
 
-          // Build deduplicated stage-distinct symmetry variants (identity, proper rotations, mirrors)
-          const symVariants = [{ sym: CUBE_SYMMETRIES[0], nameMap: null }];
+          // Build deduplicated stage-distinct symmetry variants
+          const symVariants = [{ sym: SYMS[0], nameMap: null }];
           const autSymIds = guideData.autSymIds || [];
           if (autSymIds.length > 1 && stageGe && cubieKeysByName) {
             const allStageCubieKeys = new Set();
@@ -717,18 +1015,17 @@ document.addEventListener('DOMContentLoaded', () => {
             };
             const seenSigs = new Set([stageSig(postState)]);
             const orderedAuts = autSymIds
-              .map((id) => CUBE_SYMMETRIES[id])
+              .map((id) => SYMS[id])
               .filter((s) => s && !s.isIdentity)
               .sort((a, b) => Number(a.isMirror) - Number(b.isMirror));
             for (let i = 0; i < orderedAuts.length; i++) {
               const sym = orderedAuts[i];
-              // O(26) conjugation of postState avoids re-simulating alg.rawMoves per symmetry
-              const sig = stageSig(conjugateCubeState(postState, sym));
+              const sig = stageSig(P.conjugateCubeState(postState, sym));
               if (seenSigs.has(sig)) continue;
               seenSigs.add(sig);
               symVariants.push({
                 sym,
-                nameMap: buildPieceNameSymMap(cubieKeysByName, sym),
+                nameMap: P.buildPieceNameSymMap(cubieKeysByName, sym),
               });
             }
           }
@@ -737,18 +1034,18 @@ document.addEventListener('DOMContentLoaded', () => {
           let symIdx = 0;
           let invRawMoves = null;
           const getInvRawMoves = () => {
-            if (!invRawMoves) invRawMoves = simplifySequence(invertSequence(alg.rawMoves));
+            if (!invRawMoves) invRawMoves = P.simplifySequence(P.invertSequence(alg.rawMoves));
             return invRawMoves;
           };
           const getActiveMoves = () => {
             const baseMoves = isInverted ? getInvRawMoves() : alg.rawMoves;
             const sym = symVariants[symIdx].sym;
-            return sym.isIdentity ? baseMoves : applySymmetryToSequence(baseMoves, sym);
+            return sym.isIdentity ? baseMoves : P.applySymmetryToSequence(baseMoves, sym);
           };
           const getActiveExpr = () => {
             const baseExpr = isInverted && alg.invExprText ? alg.invExprText : alg.exprText;
             const sym = symVariants[symIdx].sym;
-            return sym.isIdentity ? baseExpr : applySymmetryToExpr(baseExpr, sym);
+            return sym.isIdentity ? baseExpr : P.applySymmetryToExpr(baseExpr, sym);
           };
 
           const lenSpan = document.createElement('span');
@@ -812,7 +1109,7 @@ document.addEventListener('DOMContentLoaded', () => {
             exprEl.textContent = activeExpr;
             headline.textContent =
               stageGe && stageMetaObj
-                ? formatStageHeadline(stageGe, stageMetaObj, isInverted, {
+                ? P.formatStageHeadline(stageGe, stageMetaObj, isInverted, {
                     nameMap: variant.nameMap,
                     mirrorTwists: variant.sym.isMirror,
                   })
@@ -829,8 +1126,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (expandBtn) expandBtn.textContent = 'expand moves';
               }
             }
-            if (twz) twz.href = twizzleUrl(activeExpr);
-            preview3d.setState(getStateAfterMoves(activeMoves, 1), {
+            if (twz) twz.href = P.twizzleUrl(activeExpr);
+            preview3d.setState(P.getStateAfterMoves(activeMoves, 1), {
               highlightHomeKeys: buildHighlightKeys(variant.nameMap),
               recenter,
             });
@@ -886,7 +1183,7 @@ document.addEventListener('DOMContentLoaded', () => {
           actionsRow.appendChild(copyBtn);
 
           twz = document.createElement('a');
-          twz.href = twizzleUrl(alg.exprText);
+          twz.href = P.twizzleUrl(alg.exprText);
           twz.target = '_blank';
           twz.rel = 'noopener noreferrer';
           twz.className = 'btn-link';
@@ -962,22 +1259,71 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // --- Wire Solved Cube Editor ---
-  createCubeEditor({
+  const solvedEditor = createCubeEditor({
     netEl: document.getElementById('solved-net'),
     turnsEl: document.getElementById('solved-turns'),
     hexInputEl: document.getElementById('solved-hex'),
     copyBtnEl: document.getElementById('solved-copy'),
     clearBtnEl: document.getElementById('solved-clear'),
     label: 'Solved bandaged cube',
+    initialPuzzle: P,
     initialState: solvedCube,
     onChange: (nextSolved) => {
       solvedCube = nextSolved;
+      savedStateByPuzzle[activePuzzleId].solved = nextSolved;
       renderSolvedPreview(nextSolved);
       scheduleRestoreSolve();
       scheduleGuideBuild();
       syncUrl();
     },
   });
+
+  // --- Puzzle Switcher Handler ---
+  function syncPuzzleChrome() {
+    const is4 = activePuzzleId === '4x4';
+    puzzleBtn3.classList.toggle('is-active', !is4);
+    puzzleBtn3.setAttribute('aria-pressed', String(!is4));
+    puzzleBtn4.classList.toggle('is-active', is4);
+    puzzleBtn4.setAttribute('aria-pressed', String(is4));
+    setupHintEl.textContent = P.setupHint;
+    footerNotationEl.innerHTML = P.footerNotationHtml;
+    renderPresets();
+  }
+
+  function switchPuzzle(nextId, { overrideSolved = null, overrideScrambled = null } = {}) {
+    if (nextId === activePuzzleId && overrideSolved === null && overrideScrambled === null) return;
+
+    // Save current puzzle state before switching
+    savedStateByPuzzle[activePuzzleId].solved = solvedCube;
+    savedStateByPuzzle[activePuzzleId].scrambled = csEditor.getState();
+
+    activePuzzleId = nextId;
+    P = PUZZLES[activePuzzleId];
+
+    const saved = savedStateByPuzzle[activePuzzleId];
+    solvedCube = overrideSolved !== null ? overrideSolved : saved.solved;
+    const nextScrambled = overrideScrambled !== null ? overrideScrambled : saved.scrambled;
+    saved.solved = solvedCube;
+    saved.scrambled = nextScrambled;
+
+    clearTimeout(csTimer);
+    csRunner.cancel();
+    clearTimeout(guideTimer);
+    guideRunner.cancel();
+
+    syncPuzzleChrome();
+    solvedEditor.setPuzzle(P, solvedCube);
+    csEditor.setPuzzle(P, nextScrambled);
+    csPlayerUI.setPuzzle(P, nextScrambled);
+
+    renderSolvedPreview(solvedCube);
+    runRestoreSolve();
+    scheduleGuideBuild();
+    syncUrl();
+  }
+
+  puzzleBtn3.addEventListener('click', () => switchPuzzle('3x3'));
+  puzzleBtn4.addEventListener('click', () => switchPuzzle('4x4'));
 
   // --- Tabs ---
   const tabRestore = document.getElementById('tab-restore');
@@ -996,8 +1342,8 @@ document.addEventListener('DOMContentLoaded', () => {
     panelGuide.hidden = isRestore;
 
     if (isRestore) {
-      csPlayerUI.player.render();
-    } else if (guideCubeBuiltFor !== solvedCube) {
+      csPlayerUI.getPlayer()?.render();
+    } else if (guideCubeBuiltFor !== solvedCube || guidePuzzleBuiltFor !== activePuzzleId) {
       scheduleGuideBuild();
     }
     syncUrl();
@@ -1008,13 +1354,31 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function syncUrl() {
     writeUrlState({
+      puzzleId: activePuzzleId,
       tab: activeTab,
       solved: solvedCube,
       scrambled: csEditor.getState(),
     });
   }
 
+  window.addEventListener('hashchange', () => {
+    const next = readUrlState();
+    if (next.puzzleId !== activePuzzleId) {
+      switchPuzzle(next.puzzleId, {
+        overrideSolved: next.solved,
+        overrideScrambled: next.scrambled ?? next.solved,
+      });
+    } else {
+      if (next.solved !== solvedCube) solvedEditor.setState(next.solved);
+      if (next.scrambled !== null && next.scrambled !== csEditor.getState()) {
+        csEditor.setState(next.scrambled);
+      }
+    }
+    if (next.tab !== activeTab) activateTab(next.tab);
+  });
+
   // Initial render
+  syncPuzzleChrome();
   renderSolvedPreview(solvedCube);
   csPlayerUI.setBaseShape(csEditor.getState());
   runRestoreSolve();

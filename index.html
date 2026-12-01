@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Solve undocumented bandaged 3×3×3 Rubik's cubes: shortest legal paths to restore cubeshape and auto-synthesized stage-by-stage solving guides with interactive 3D previews.">
+  <meta name="description" content="Solve undocumented bandaged 3×3×3 and 4×4×4 Rubik's cubes: shortest legal paths to restore cubeshape and auto-synthesized stage-by-stage solving guides with interactive 3D previews.">
   <meta name="theme-color" content="#ffffff">
   <title>Bandaged Cube Studio</title>
   <link rel="manifest" href="manifest.webmanifest">
@@ -18,6 +18,10 @@
   <div class="app-shell">
     <header class="top-bar">
       <h1 class="site-title">Bandaged Cube Studio</h1>
+      <div class="puzzle-switcher" role="group" aria-label="Puzzle size">
+        <button id="puzzle-btn-3x3" class="puzzle-btn is-active" type="button" aria-pressed="true">3×3×3</button>
+        <button id="puzzle-btn-4x4" class="puzzle-btn" type="button" aria-pressed="false">4×4×4</button>
+      </div>
     </header>
 
     <!-- Shared Solved Puzzle Input -->
@@ -59,10 +63,11 @@
 
         <div class="editor-right">
           <div id="solved-3d-host" class="solved-3d-host"></div>
-          <p class="setup-hint">
+          <p id="setup-hint" class="setup-hint">
             Click seams on the net to bandage adjacent pieces, click centers to lock them to the core, or paste a hex code.
             Both tools below automatically use this solved shape.
           </p>
+          <div id="solved-presets" class="preset-bar" hidden></div>
         </div>
       </div>
     </section>
@@ -190,7 +195,7 @@
     <footer class="site-footer">
       <img class="footer-key-img" src="key.svg" alt="Face colorscheme: B blue, L orange, U grey, R red, D yellow, F green">
       <div class="footer-text">
-        <p>
+        <p id="footer-notation">
           Face buttons below a net apply CW turns (<code>Shift+click</code> or right-click for CCW).
           Notation: <code>[A, B]</code> = <code>A B A' B'</code>, <code>[A : B]</code> = <code>A B A'</code>, <code>(A) × k</code> = repeat <code>k</code> times, <code>M/E/S</code> = middle slices, <code>↻</code>/<code>↺</code> = CW/CCW corner twist.
         </p>

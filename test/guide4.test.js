@@ -1,0 +1,264 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  ALL_BONDS_MASK_4,
+  CUTS_4,
+  applySequence4,
+  bondBetweenCubies4,
+  canDoTurn4,
+  doTurn4,
+  isVisibleCubie4,
+  popcount4,
+  setBit4,
+} from '../src/4x4/cube4.js';
+import {
+  analyzeCompactPieceState4,
+  buildGuideData4,
+  curateStages4,
+  decomposeBandagedPieces4,
+} from '../src/4x4/guide4.js';
+import { getCompactStateAfterMoves4 } from '../src/4x4/cubie4.js';
+import { analyzeShapespace4, findShortestPath4 } from '../src/4x4/solver4.js';
+import { applySymmetryToCube4, getShapeAutomorphisms4 } from '../src/4x4/symmetry4.js';
+
+function bondBox4(xs, ys, zs) {
+  let cube = 0n;
+  const coords = [];
+  for (const x of xs) {
+    for (const y of ys) {
+      for (const z of zs) {
+        if (isVisibleCubie4(x, y, z)) coords.push([x, y, z]);
+      }
+    }
+  }
+  for (let i = 0; i < coords.length; i++) {
+    for (let j = i + 1; j < coords.length; j++) {
+      const b = bondBetweenCubies4(coords[i], coords[j]);
+      if (b >= 0) cube = setBit4(cube, b, true);
+    }
+  }
+  return cube;
+}
+
+// All six 2x2 face centers fused (locks middle cuts -> 3x3x3-like move group!)
+function makeFusedCenters4() {
+  return (
+    bondBox4([3], [-1, 1], [-1, 1]) |
+    bondBox4([-3], [-1, 1], [-1, 1]) |
+    bondBox4([-1, 1], [3], [-1, 1]) |
+    bondBox4([-1, 1], [-3], [-1, 1]) |
+    bondBox4([-1, 1], [-1, 1], [3]) |
+    bondBox4([-1, 1], [-1, 1], [-3])
+  );
+}
+
+// Classic 4x4x4 Fuse: one 2x2x2 corner block at DBL (locks L, D, B; leaves R, U, F, Rw, Uw, Fw)
+function makeFuse4() {
+  return bondBox4([-3, -1], [-3, -1], [-3, -1]);
+}
+
+// 4x4x4 Double Fuse: two opposite 2x2x2 corner blocks at DBL and UFR (locks all 6 outer faces? No, leaves Rw, Uw, Fw? Wait: DBL locks L,D,B; UFR locks R,U,F -> leaves ONLY Rw, Uw, Fw = 2x2x2-like!)
+// More interesting: 2x2x2 at DBL + 2x1x1 bar at UFR (shape-shifting!)
+function makeFusePlusBar4() {
+  return bondBox4([-3, -1], [-3, -1], [-3, -1]) | bondBox4([1, 3], [3], [3]);
+}
+
+// Asymmetric 4x4x4: 2x2x2 at DBL + two 2x1x1 wing-wing dedges (UFr+UFl, UBr+UBl)
+function makeFuseWithDedges4() {
+  return (
+    bondBox4([-3, -1], [-3, -1], [-3, -1]) |
+    bondBox4([-1, 1], [3], [3]) |
+    bondBox4([-1, 1], [3], [-3])
+  );
+}
+
+// 4x4x4 Bicube-style: four 2x2x1 blocks placed cleanly around the cube
+function makeFour2x2x1Blocks4() {
+  return (
+    bondBox4([-3, -1], [-3, -1], [-3]) |
+    bondBox4([1, 3], [-3, -1], [-3]) |
+    bondBox4([-3, -1], [1, 3], [3]) |
+    bondBox4([1, 3], [1, 3], [3])
+  );
+}
+
+function assertEveryStageAlgIsLegalAndPreservesEarlier(cube, stages) {
+  const earlierKeys = new Set();
+  const decomp = decomposeBandagedPieces4(cube);
+
+  for (const st of stages) {
+    assert.ok(st.algorithms.length > 0, `Stage ${st.stageKey} should have at least one algorithm`);
+    for (const alg of st.algorithms) {
+      // 1. Every move is legal and returns exact shape
+      const endShape = applySequence4(cube, alg.rawMoves);
+      assert.equal(
+        endShape,
+        cube,
+        `Alg "${alg.exprText}" (${alg.rawMoves.join(' ')}) did not preserve 4x4x4 shape`,
+      );
+      // 2. Re-simulate 56-cubie state and confirm it does not disturb earlier stages
+      if (alg.tag !== 'coupled') {
+        const sim = getCompactStateAfterMoves4(alg.rawMoves);
+        const pa = analyzeCompactPieceState4(sim, decomp);
+        for (const ek of earlierKeys) {
+          const g = pa.byGroup.get(ek);
+          assert.ok(
+            !g || g.affectedCount === 0,
+            `Alg "${alg.exprText}" in stage ${st.stageKey} disturbed earlier stage ${ek}`,
+          );
+        }
+      }
+    }
+    earlierKeys.add(st.stageKey);
+  }
+}
+
+test('4x4x4 indistinguishable-center analyzer treats Nicklas [2R, U\' 2L\' U] as a pure 2-center swap', () => {
+  const decomp = decomposeBandagedPieces4(0n);
+  assert.equal(decomp.pieces.length, 56);
+
+  const nicklas = getCompactStateAfterMoves4(['2R', "U'", "2L'", 'U', "2R'", "U'", '2L', 'U']);
+  const pa = analyzeCompactPieceState4(nicklas, decomp);
+  assert.equal(pa.byGroup.size, 1);
+  const cg = pa.byGroup.get('centers');
+  assert.ok(cg);
+  assert.equal(cg.affectedCount, 2);
+  assert.equal(cg.cycles.length, 1);
+  assert.equal(cg.cycles[0].length, 2);
+});
+
+test('buildGuideData4 handles locked 4x4x4 cleanly', () => {
+  const res = buildGuideData4(ALL_BONDS_MASK_4, { depth: 'fast' });
+  assert.equal(res.status, 'locked');
+});
+
+test('Unbandaged 4x4x4 guide picks Cage order, achieves 0 BSGS missing, and includes center 2-swap & wing parity', () => {
+  const guide = buildGuideData4(0n, { depth: 'fast' });
+  assert.equal(guide.status, 'ready');
+  // Cage order solves centers AFTER wings to dodge the OLL parity wall!
+  const wIdx = guide.defaultStageOrder.indexOf('wings');
+  const cIdx = guide.defaultStageOrder.indexOf('centers');
+  assert.ok(wIdx >= 0 && cIdx > wIdx, `Expected wings before centers, got ${guide.defaultStageOrder}`);
+
+  const stages = curateStages4(guide, guide.defaultStageOrder);
+  assertEveryStageAlgIsLegalAndPreservesEarlier(0n, stages);
+
+  for (const s of stages) {
+    assert.equal(s.isCoupled, false, `Stage ${s.stageKey} unexpectedly coupled`);
+    assert.equal(s.bsgsMissing, 0, `Stage ${s.stageKey} had ${s.bsgsMissing} BSGS missing`);
+  }
+
+  // Centers stage should have an 8-move 2-center swap (Nicklas!)
+  const centerStage = stages.find((s) => s.stageKey === 'centers');
+  assert.ok(centerStage.algorithms.some((a) => a.tag === 'swap' && a.rawMoves.length <= 8));
+
+  // Wings stage should have an odd-parity wing mover (dodging 15-move OLL parity!)
+  const wingStage = stages.find((s) => s.stageKey === 'wings');
+  assert.ok(wingStage.algorithms.some((a) => a.oddByGroup.wings));
+});
+
+test('4x4x4 Fuse (2x2x2 DBL block) synthesizes complete verified guide with 0 BSGS missing', () => {
+  const cube = makeFuse4();
+  const guide = buildGuideData4(cube, { depth: 'fast' });
+  assert.equal(guide.status, 'ready');
+  const stages = curateStages4(guide, guide.defaultStageOrder);
+  assertEveryStageAlgIsLegalAndPreservesEarlier(cube, stages);
+
+  for (const s of stages) {
+    assert.equal(s.isCoupled, false, `Stage ${s.stageKey} coupled on 4x4x4 Fuse`);
+    assert.equal(s.bsgsMissing, 0, `Stage ${s.stageKey} missing BSGS generators on 4x4x4 Fuse`);
+  }
+});
+
+test('4x4x4 Fused Centers (3x3x3-like outer-only) synthesizes verified guide with 0 BSGS missing', () => {
+  const cube = makeFusedCenters4();
+  const guide = buildGuideData4(cube, { depth: 'fast' });
+  assert.equal(guide.status, 'ready');
+  const stages = curateStages4(guide, guide.defaultStageOrder);
+  assertEveryStageAlgIsLegalAndPreservesEarlier(cube, stages);
+
+  for (const s of stages) {
+    assert.equal(s.isCoupled, false, `Stage ${s.stageKey} coupled on Fused Centers`);
+    assert.equal(s.bsgsMissing, 0, `Stage ${s.stageKey} missing BSGS generators on Fused Centers`);
+  }
+});
+
+test('Shape-shifting bandaged 4x4x4 puzzles produce legal verified solving guides with exact index 1', () => {
+  for (const [name, cube] of [
+    ['Fuse + 2x1x1 bar', makeFusePlusBar4()],
+    ['Fuse + 2 dedges', makeFuseWithDedges4()],
+    ['Four 2x2x1 slabs', makeFour2x2x1Blocks4()],
+  ]) {
+    const guide = buildGuideData4(cube, { depth: 'fast' });
+    assert.equal(guide.status, 'ready', `${name} should produce a guide`);
+    const stages = curateStages4(guide, guide.defaultStageOrder);
+    assertEveryStageAlgIsLegalAndPreservesEarlier(cube, stages);
+    for (const s of stages) {
+      assert.equal(s.bsgsMissing, 0, `${name} stage ${s.stageKey} had BSGS missing`);
+      assert.equal(s.trueGroupIndex, 1n, `${name} stage ${s.stageKey} had trueGroupIndex ${s.trueGroupIndex}`);
+    }
+  }
+});
+
+test('Ai Cube (four tetrahedral 2x2x2 blocks) matches exact shapespace, exact group order, Restore Shape, and index-1 guide', () => {
+  const aiCube =
+    bondBox4([1, 3], [1, 3], [1, 3]) |
+    bondBox4([-3, -1], [1, 3], [-3, -1]) |
+    bondBox4([-3, -1], [-3, -1], [1, 3]) |
+    bondBox4([1, 3], [-3, -1], [-3, -1]);
+
+  // Exact structural invariants: 36 bonds, T_d tetrahedral symmetry (24 automorphisms)
+  assert.equal(popcount4(aiCube), 36);
+  assert.equal(getShapeAutomorphisms4(aiCube).length, 24);
+
+  // Exact shapespace: 35 fixed-DBL shapes = C(7,4), 7 modulo 24 rotations, diameter 3
+  const ssRot = analyzeShapespace4(aiCube, { ignoreOrientation: true, maxNodes: 10_000 });
+  const ssFix = analyzeShapespace4(aiCube, { ignoreOrientation: false, maxNodes: 10_000 });
+  assert.equal(ssRot.isExact, true);
+  assert.equal(ssRot.componentSize, 7);
+  assert.equal(ssRot.maxDistance, 3);
+  assert.equal(ssFix.isExact, true);
+  assert.equal(ssFix.componentSize, 35);
+  assert.equal(ssFix.maxDistance, 3);
+
+  // Restore Shape on 5 random legal 10-move scrambles
+  let seed = 0xA1C0BE44;
+  const rng = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const suf = ['', '2', "'"];
+  for (let t = 0; t < 5; t++) {
+    let cur = aiCube;
+    let last = null;
+    for (let step = 0; step < 10; step++) {
+      const legal = CUTS_4.filter((c) => c !== last && canDoTurn4(cur, c));
+      const cut = legal[Math.floor(rng() * legal.length)];
+      cur = doTurn4(cur, cut + suf[Math.floor(rng() * 3)]);
+      last = cut;
+    }
+    const res = findShortestPath4(cur, aiCube, { ignoreOrientation: true });
+    assert.ok(res.status === 'found' || res.status === 'equal');
+    assert.ok(res.moves.length <= 3);
+    assert.equal(applySequence4(cur, res.moves), applySymmetryToCube4(aiCube, res.targetRotIdx));
+  }
+
+  // Exact mathematical visible group order of the Ai Cube:
+  //   (4! * 4! * 3^7) * 12! * (12! / 2^6) = 4,516,117,373,152,788,480,000
+  const EXPECTED_AI_ORDER = 4516117373152788480000n;
+  const guide = buildGuideData4(aiCube, { depth: 'deep' });
+  assert.equal(guide.status, 'ready');
+  assert.equal(guide.visibleGroupOrder, EXPECTED_AI_ORDER);
+
+  // Verify BOTH auto order AND traditional blocks-first Cage order achieve exact index 1!
+  for (const order of [
+    guide.defaultStageOrder,
+    ['block:2×2×2:1C3W3M', 'corners', 'wings', 'centers'],
+  ]) {
+    const stages = curateStages4(guide, order);
+    assertEveryStageAlgIsLegalAndPreservesEarlier(aiCube, stages);
+    for (const s of stages) {
+      assert.equal(s.isCoupled, false, `Ai Cube stage ${s.stageKey} unexpectedly coupled`);
+      assert.equal(s.bsgsMissing, 0, `Ai Cube stage ${s.stageKey} had BSGS missing`);
+      assert.equal(s.trueGroupIndex, 1n, `Ai Cube stage ${s.stageKey} had trueGroupIndex ${s.trueGroupIndex}`);
+    }
+  }
+});

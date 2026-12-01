@@ -1,15 +1,16 @@
 # Bandaged Cube Studio
 
-A zero-dependency web app for solving undocumented bandaged 3×3×3 Rubik's cubes. Paste a 54-bit hex signature (or click seams on the 2D net) and get:
+A zero-dependency web app for solving undocumented bandaged **3×3×3** and **4×4×4** Rubik's cubes. Paste a hex signature (54-bit for 3×3×3, 108-bit for 4×4×4), pick a preset (such as the 4×4×4 Ai Cube), or click seams on the 2D net and get:
 
-1. **Restore Shape** — Bidirectional BFS shortest path (in outer-face HTM) from a scrambled bandaged shape back to your solved shape, with an interactive step-through 3D player.
-2. **Solving Guide** — Automatically decomposes your cube into rigid piece stages (bandaged blocks, unbandaged corners, unbandaged edges), picks the lowest-coupling stage order (with instant manual `↑`/`↓` reordering), and synthesizes concise, human-structured sequences (`(A) × k`, `[A, B]`, `[A : B]`, plus WCA `M/E/S` slices when legal and shorter) with drag-to-orbit 3D previews and one-click Twizzle links.
+1. **Restore Shape** — Bidirectional BFS shortest path from a scrambled bandaged shape back to your solved shape (with 24-rotation canonicalization on 4×4×4), paired with an interactive step-through 3D player.
+2. **Solving Guide** — Automatically decomposes your cube into rigid piece stages (bandaged blocks, unbandaged corners, edges/wings, and indistinguishable 4×4×4 centers), picks the lowest-coupling stage order (including Cage-aware ordering on 4×4×4, with instant manual `↑`/`↓` reordering), verifies completeness via Schreier-Sims BSGS, and synthesizes concise, human-structured sequences (`(A) × k`, `[A, B]`, `[A : B]`) with drag-to-orbit 3D previews and one-click Twizzle links.
 
 ## Notation
 
-- Outer face turns: `B L U R D F` (clockwise), `'` (counter-clockwise), `2` (180°).
-- Middle slices (Solving Guide only, when legal and net-zero center rotation): `M` (follows `L`), `E` (follows `D`), `S` (follows `F`).
-- Structured formulas:
+- **Outer face turns:** `B L U R D F` (clockwise), `'` (counter-clockwise), `2` (180°).
+- **3×3×3 middle slices** (Solving Guide only, when legal and net-zero center rotation): `M` (follows `L`), `E` (follows `D`), `S` (follows `F`).
+- **4×4×4 wide & inner-slice turns:** `Rw/Lw/Uw/Dw/Fw/Bw` (2-layer wide turns), `2R/2L/2U/2D/2F/2B` (single inner slices, matching WCA/Twizzle SiGN).
+- **Structured formulas:**
   - `[A, B]` = `A B A' B'` (commutator)
   - `[A : B]` = `A B A'` (conjugate)
   - `(A) × k` = repeat `A` `k` times
@@ -34,15 +35,24 @@ npm test
 
 ## Architecture
 
+### 3×3×3 Engine & Shared Shell
 - `src/cube.js` — 54-bit `BigInt` bandaged cube model, 2D net bond layout, face blocker masks, precompiled shift-and-mask turns, WCA slice expansion/folding, and single-pass $O(N)$ sequence simplification.
 - `src/symmetry.js` — Exact 3D bond coordinates and full 48-element octahedral symmetry group ($O_h$).
 - `src/cubie.js` — 3×3×3 cubie simulator plus a compact 26-cubie typed-array state engine ($SO(3) \cap O_h$ lookup tables) for fast composition, commutators, orders, and symmetry conjugation.
 - `src/solver.js` — Bidirectional BFS shortest-path solver and randomized out-and-back walks.
 - `src/guide.js` — Rigid piece decomposition, node-budgeted BFS loop harvesting, structured commutator/power/orientation synthesis, symmetry orbit deduplication, auto stage ordering, and instant stage curation.
-- `src/worker.js` — Module Web Worker running cubeshape search and guide synthesis off the main thread.
 - `src/cube3d.js` — Zero-dependency Canvas 2D seamless bandaged 3D renderer (face-first planar rendering, auto-aimed piece highlighting with colored centers, and animated step player).
-- `src/net-ui.js` — Interactive SVG cube net component.
-- `src/app.js` — Application controller and URL hash state synchronization.
+- `src/net-ui.js` — Interactive 3×3×3 SVG cube net component.
+- `src/worker.js` — Module Web Worker running 3×3×3 and 4×4×4 cubeshape search and progressive (`fast → deep`) guide synthesis off the main thread.
+- `src/app.js` — Application controller, 3×3×3 / 4×4×4 puzzle switcher, and URL hash state synchronization.
+
+### 4×4×4 Engine (`src/4x4/`)
+- `src/4x4/cube4.js` — 108-bit `BigInt` surface bond model (9 disjoint 12-bond cut masks), precompiled shift-and-mask turns for all 54 outer/wide/inner-slice moves, 4×4 net geometry, and sequence simplification/folding.
+- `src/4x4/symmetry4.js` — 48-element $O_h$ symmetry group with L1-cached 12-bit $D_4$ lookup tables for fast 24-rotation canonicalization, rigid-block topology invariants, and sound static + dynamic implied-bond closure.
+- `src/4x4/cubie4.js` — 56-cubie typed-array engine with zero-allocation scratch ops, per-orbit canceling powers, and indistinguishable free-center color equivalence.
+- `src/4x4/solver4.js` — Flat zero-GC TypedArray bidirectional BFS (~29 bytes/node) with 24-rotation canonicalization.
+- `src/4x4/guide4.js` — Rigid piece decomposition, inner-slice & conjugate seeding, Cage-aware stage ordering, and exact 72-point Schreier-Sims BSGS completeness verification modulo $(S_4)^6$ free-center swaps.
+- `src/4x4/cube3d4.js` & `src/4x4/net-ui4.js` — Seamless 4×4×4 Canvas 2D renderer (with 3-slab animated outer/wide/inner-slice turns) and 144-seam interactive SVG net.
 
 ## Credits & License
 

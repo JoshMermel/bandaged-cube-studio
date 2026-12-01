@@ -1,0 +1,237 @@
+// Interactive SVG net component for a bandaged 4x4x4 cube (108 unique surface bonds).
+// Matches the exact visual style and API of src/net-ui.js (CubeNet).
+
+import { NET_FACES_4, getBit4, toggleBit4 } from './cube4.js';
+
+export { NET_FACES_4 };
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svgEl(tag, attrs = {}) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+/**
+ * Interactive SVG 4x4x4 cube net widget.
+ * Holds a 108-bit BigInt state and notifies `onChange(newState)` on user toggle.
+ */
+export class CubeNet4 {
+  constructor(container, { initialState = 0n, onChange = null, label = 'Bandaged 4×4×4 cube' } = {}) {
+    this.container = container;
+    this.state = initialState;
+    this.onChange = onChange;
+    this.label = label;
+    this.bondGroups = new Map();
+
+    this._render();
+    this._syncAll();
+  }
+
+  getState() {
+    return this.state;
+  }
+
+  setState(newState, { silent = false } = {}) {
+    if (this.state === newState) return;
+    this.state = newState;
+    this._syncAll();
+    if (!silent && this.onChange) {
+      this.onChange(this.state);
+    }
+  }
+
+  _toggleBond(bondId) {
+    this.state = toggleBit4(this.state, bondId);
+    this._syncBond(bondId);
+    if (this.onChange) {
+      this.onChange(this.state);
+    }
+  }
+
+  _registerBondGroup(bondId, group) {
+    let list = this.bondGroups.get(bondId);
+    if (!list) {
+      list = [];
+      this.bondGroups.set(bondId, list);
+    }
+    list.push(group);
+
+    group.addEventListener('click', () => this._toggleBond(bondId));
+    group.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        this._toggleBond(bondId);
+      }
+    });
+    group.addEventListener('pointerenter', () => this._setHover(bondId, true));
+    group.addEventListener('pointerleave', () => this._setHover(bondId, false));
+  }
+
+  _setHover(bondId, hovered) {
+    const groups = this.bondGroups.get(bondId);
+    if (!groups) return;
+    for (const g of groups) {
+      g.classList.toggle('is-hovered', hovered);
+    }
+  }
+
+  _syncBond(bondId) {
+    const bonded = getBit4(this.state, bondId);
+    const groups = this.bondGroups.get(bondId);
+    if (!groups) return;
+    for (const g of groups) {
+      g.classList.toggle('is-bonded', bonded);
+      g.setAttribute('aria-pressed', String(bonded));
+    }
+  }
+
+  _syncAll() {
+    for (const bondId of this.bondGroups.keys()) {
+      this._syncBond(bondId);
+    }
+  }
+
+  _render() {
+    const CELL = 23;
+    const FACE_SIZE = CELL * 4; // 92
+    const GAP = 4;
+    const PAD = 6;
+    const HIT = 12;
+
+    const width = PAD * 2 + FACE_SIZE * 4 + GAP * 3;
+    const height = PAD * 2 + FACE_SIZE * 3 + GAP * 2;
+
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${width} ${height}`,
+      class: 'cube-net-svg cube-net-4-svg',
+      role: 'group',
+      'aria-label': this.label,
+    });
+
+    for (const def of NET_FACES_4) {
+      const fx = PAD + def.col * (FACE_SIZE + GAP);
+      const fy = PAD + def.row * (FACE_SIZE + GAP);
+
+      const faceGroup = svgEl('g', { class: `cube-face ${def.colorClass}` });
+
+      // Continuous face background
+      faceGroup.appendChild(
+        svgEl('rect', {
+          x: fx,
+          y: fy,
+          width: FACE_SIZE,
+          height: FACE_SIZE,
+          rx: 2,
+          class: 'face-bg',
+        }),
+      );
+
+      // Subtle non-interactive face label in the top-left center sticker (or centered watermark)
+      const faceLabel = svgEl('text', {
+        x: fx + FACE_SIZE / 2,
+        y: fy + FACE_SIZE / 2 + 1,
+        class: 'face-label face-label-4',
+      });
+      faceLabel.textContent = def.face;
+      faceGroup.appendChild(faceLabel);
+
+      // Vertical seams (4 rows x 3 columns)
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 3; c++) {
+          const bondId = def.vEdges[r][c];
+          const x = fx + (c + 1) * CELL;
+          const y1 = fy + r * CELL;
+          const y2 = y1 + CELL;
+
+          const g = svgEl('g', {
+            class: 'bond-control seam-control',
+            tabindex: '0',
+            role: 'button',
+            'aria-label': `${def.face} face 4×4 bond ${bondId}`,
+          });
+
+          g.appendChild(
+            svgEl('line', {
+              x1: x,
+              y1: y1,
+              x2: x,
+              y2: y2,
+              class: 'bond-line',
+            }),
+          );
+          g.appendChild(
+            svgEl('rect', {
+              x: x - HIT / 2,
+              y: y1 + 2.5,
+              width: HIT,
+              height: CELL - 5,
+              class: 'bond-hit',
+            }),
+          );
+
+          this._registerBondGroup(bondId, g);
+          faceGroup.appendChild(g);
+        }
+      }
+
+      // Horizontal seams (3 rows x 4 columns)
+      for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 4; c++) {
+          const bondId = def.hEdges[r][c];
+          const y = fy + (r + 1) * CELL;
+          const x1 = fx + c * CELL;
+          const x2 = x1 + CELL;
+
+          const g = svgEl('g', {
+            class: 'bond-control seam-control',
+            tabindex: '0',
+            role: 'button',
+            'aria-label': `${def.face} face 4×4 bond ${bondId}`,
+          });
+
+          g.appendChild(
+            svgEl('line', {
+              x1: x1,
+              y1: y,
+              x2: x2,
+              y2: y,
+              class: 'bond-line',
+            }),
+          );
+          g.appendChild(
+            svgEl('rect', {
+              x: x1 + 2.5,
+              y: y - HIT / 2,
+              width: CELL - 5,
+              height: HIT,
+              class: 'bond-hit',
+            }),
+          );
+
+          this._registerBondGroup(bondId, g);
+          faceGroup.appendChild(g);
+        }
+      }
+
+      // Crisp outer border on top
+      faceGroup.appendChild(
+        svgEl('rect', {
+          x: fx,
+          y: fy,
+          width: FACE_SIZE,
+          height: FACE_SIZE,
+          rx: 2,
+          class: 'face-border',
+        }),
+      );
+
+      svg.appendChild(faceGroup);
+    }
+
+    this.container.replaceChildren(svg);
+  }
+}
