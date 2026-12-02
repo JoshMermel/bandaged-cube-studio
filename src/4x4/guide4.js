@@ -370,6 +370,7 @@ export function analyzeCompactPieceState4(state, decomp) {
   const visited = _paVisited4;
   visited.fill(0, 0, nPieces);
   const byGroup = new Map();
+  let sameFaceByGroup = null;
   let totalAffectedPieces = 0;
   let totalAffectedCubies = 0;
 
@@ -398,12 +399,12 @@ export function analyzeCompactPieceState4(state, decomp) {
     const nextId = nextP ? nextP.id : pIdx;
 
     if (p.kind === 'center' || p.isPureCenterBlock) {
-      // Trace physical cycle of free centers (or pure-center monochromatic blocks)
-      // and contract monochromatic runs: a slot s_k changed color iff
-      // homeFace(s_{k-1}) !== homeFace(s_k).
-      // Example: physical 3-cycle (U1 -> F1 -> U2 -> U1) collapses cleanly
-      // to the exact visual 2-swap [F1, U2], and (U1 <-> U2) or an in-place
-      // rotation of a fused 2x2 center collapses to [].
+      // Trace physical cycle of free centers (or pure-center monochromatic blocks):
+      //   - Ignore in-place rotations and pure same-face cycles (every piece on the same face)
+      //     since those are visually invisible on a standard colored cube.
+      //   - When a cycle spans >= 2 distinct faces (e.g. Nicklas U1 -> F1 -> U2 -> U1),
+      //     report the FULL honest 3-cycle so solvers see every slot touched on a
+      //     partially solved cube (and the 3D preview highlights all 3 centers).
       if (nextId === pIdx) {
         visited[pIdx] = 1;
         continue;
@@ -417,24 +418,34 @@ export function analyzeCompactPieceState4(state, decomp) {
         const target = pieceByCubieIdx[perm[cp.anchorCubieIdx]];
         curId = target ? target.id : curId;
       }
-      const len = rawChain.length;
-      const visualChain = [];
-      for (let k = 0; k < len; k++) {
-        const prevPiece = rawChain[(k + len - 1) % len];
-        const curPiece = rawChain[k];
-        if (
-          CENTER_HOME_FACE_4[prevPiece.anchorCubieIdx] !==
-          CENTER_HOME_FACE_4[curPiece.anchorCubieIdx]
-        ) {
-          visualChain.push(curPiece);
+      let spansMultipleFaces = false;
+      const f0 = CENTER_HOME_FACE_4[rawChain[0].anchorCubieIdx];
+      for (let k = 1; k < rawChain.length; k++) {
+        if (CENTER_HOME_FACE_4[rawChain[k].anchorCubieIdx] !== f0) {
+          spansMultipleFaces = true;
+          break;
         }
       }
-      if (visualChain.length >= 2) {
-        const g = getGroupStat(p);
-        g.cycles.push(visualChain);
-        g.affectedCount += visualChain.length;
-        totalAffectedPieces += visualChain.length;
-        totalAffectedCubies += visualChain.length * p.size;
+      if (rawChain.length >= 2) {
+        if (spansMultipleFaces) {
+          const g = getGroupStat(p);
+          g.cycles.push(rawChain);
+          g.affectedCount += rawChain.length;
+          totalAffectedPieces += rawChain.length;
+          totalAffectedCubies += rawChain.length * p.size;
+        } else {
+          // Hold same-face center cycles aside: ignored when the center stage has no
+          // cross-face movement (so already-solved centers stay untouched), but surfaced
+          // whenever this same center stage also has cross-face movement (e.g. a 2+2
+          // swap like (Bdl <-> Ubr)(Dfl <-> Dfr) while solving scrambled centers).
+          if (!sameFaceByGroup) sameFaceByGroup = new Map();
+          let list = sameFaceByGroup.get(p.groupKey);
+          if (!list) {
+            list = [];
+            sameFaceByGroup.set(p.groupKey, list);
+          }
+          list.push(rawChain);
+        }
       }
       continue;
     }
@@ -476,6 +487,20 @@ export function analyzeCompactPieceState4(state, decomp) {
     g.affectedCount += chain.length;
     totalAffectedPieces += chain.length;
     for (let k = 0; k < chain.length; k++) totalAffectedCubies += chain[k].size;
+  }
+
+  if (sameFaceByGroup) {
+    for (const [gk, list] of sameFaceByGroup.entries()) {
+      const g = byGroup.get(gk);
+      if (!g) continue; // Only pure same-face cycles on this center stage -> visually untouched!
+      for (let i = 0; i < list.length; i++) {
+        const ch = list[i];
+        g.cycles.push(ch);
+        g.affectedCount += ch.length;
+        totalAffectedPieces += ch.length;
+        for (let k = 0; k < ch.length; k++) totalAffectedCubies += ch[k].size;
+      }
+    }
   }
 
   for (const g of byGroup.values()) {

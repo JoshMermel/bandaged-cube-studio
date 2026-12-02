@@ -94,6 +94,7 @@ export class CubeNet5 {
     list.push(group);
 
     if (isSeam) {
+      group.setAttribute('data-seam-bond', String(bondId));
       // Pointerdown starts drag-painting seams immediately; single click works identically!
       group.addEventListener('pointerdown', (e) => {
         if (e.button !== 0) return;
@@ -287,6 +288,13 @@ export class CubeNet5 {
 
       svg.appendChild(faceGroup);
     }
+
+    svg.addEventListener('pointermove', (e) => {
+      if (this._paintTarget === null || e.pointerType === 'mouse') return;
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const seam = el?.closest?.('[data-seam-bond]');
+      if (seam) this._setBondQuiet(Number(seam.getAttribute('data-seam-bond')), this._paintTarget);
+    });
 
     this.container.replaceChildren(svg);
   }

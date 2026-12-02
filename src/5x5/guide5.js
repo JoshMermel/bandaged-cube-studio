@@ -399,6 +399,7 @@ export function analyzeCompactPieceState5(state, decomp) {
   const visited = _paVis5;
   visited.fill(0, 0, nPieces);
   const byGroup = new Map();
+  let sameFaceByGroup = null;
   let totalAffectedPieces = 0;
   let totalAffectedCubies = 0;
 
@@ -427,6 +428,10 @@ export function analyzeCompactPieceState5(state, decomp) {
     const nextId = nextP ? nextP.id : pIdx;
 
     if (p.kind === 'xcenter' || p.kind === 'tcenter' || p.isMonoCenter) {
+      // Trace physical cycle of free centers (or monochrome pure-center blocks):
+      //   - Ignore in-place rotations and pure same-face cycles (visually invisible).
+      //   - Keep full honest cycles whenever >= 2 distinct faces are involved (e.g.,
+      //     [F' 2D2 F, M2] = 3-cycle Bd -> Fu -> Fl instead of hiding Fl as a 2-swap).
       if (nextId === pIdx) {
         visited[pIdx] = 1;
         continue;
@@ -440,21 +445,33 @@ export function analyzeCompactPieceState5(state, decomp) {
         const target = pieceByCubieIdx[perm[cp.anchorCubieIdx]];
         curId = target ? target.id : curId;
       }
-      const len = rawChain.length;
-      const visualChain = [];
-      for (let k = 0; k < len; k++) {
-        const prevPiece = rawChain[(k + len - 1) % len];
-        const curPiece = rawChain[k];
-        if (CENTER_HOME_FACE_5[prevPiece.anchorCubieIdx] !== CENTER_HOME_FACE_5[curPiece.anchorCubieIdx]) {
-          visualChain.push(curPiece);
+      let spansMultipleFaces = false;
+      const f0 = CENTER_HOME_FACE_5[rawChain[0].anchorCubieIdx];
+      for (let k = 1; k < rawChain.length; k++) {
+        if (CENTER_HOME_FACE_5[rawChain[k].anchorCubieIdx] !== f0) {
+          spansMultipleFaces = true;
+          break;
         }
       }
-      if (visualChain.length >= 2) {
-        const g = getGroupStat(p);
-        g.cycles.push(visualChain);
-        g.affectedCount += visualChain.length;
-        totalAffectedPieces += visualChain.length;
-        for (let k = 0; k < visualChain.length; k++) totalAffectedCubies += visualChain[k].size;
+      if (rawChain.length >= 2) {
+        if (spansMultipleFaces) {
+          const g = getGroupStat(p);
+          g.cycles.push(rawChain);
+          g.affectedCount += rawChain.length;
+          totalAffectedPieces += rawChain.length;
+          for (let k = 0; k < rawChain.length; k++) totalAffectedCubies += rawChain[k].size;
+        } else {
+          // Hold same-face center cycles aside: ignored when this center stage has no
+          // cross-face movement (preserves already-solved centers), but surfaced when
+          // this same center stage also moves across faces (e.g. (Bdl <-> Ubr)(Dfl <-> Dfr)).
+          if (!sameFaceByGroup) sameFaceByGroup = new Map();
+          let list = sameFaceByGroup.get(p.groupKey);
+          if (!list) {
+            list = [];
+            sameFaceByGroup.set(p.groupKey, list);
+          }
+          list.push(rawChain);
+        }
       }
       continue;
     }
@@ -495,6 +512,20 @@ export function analyzeCompactPieceState5(state, decomp) {
       g.affectedCount += chain.length;
       totalAffectedPieces += chain.length;
       for (let k = 0; k < chain.length; k++) totalAffectedCubies += chain[k].size;
+    }
+  }
+
+  if (sameFaceByGroup) {
+    for (const [gk, list] of sameFaceByGroup.entries()) {
+      const g = byGroup.get(gk);
+      if (!g) continue; // Only pure same-face cycles on this center stage -> visually untouched!
+      for (let i = 0; i < list.length; i++) {
+        const ch = list[i];
+        g.cycles.push(ch);
+        g.affectedCount += ch.length;
+        totalAffectedPieces += ch.length;
+        for (let k = 0; k < ch.length; k++) totalAffectedCubies += ch[k].size;
+      }
     }
   }
 

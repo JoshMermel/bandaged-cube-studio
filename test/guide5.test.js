@@ -11,10 +11,12 @@ import {
   setBit5,
 } from '../src/5x5/cube5.js';
 import {
+  analyzeCompactPieceState5,
   buildGuideData5,
   curateStages5,
   decomposeBandagedPieces5,
 } from '../src/5x5/guide5.js';
+import { getCompactStateAfterMoves5 } from '../src/5x5/cubie5.js';
 import { findShortestPath5 } from '../src/5x5/solver5.js';
 import {
   CUBE_SYMMETRIES_5,
@@ -512,5 +514,34 @@ test('Adversarial 5x5x5 regressions: auto-solved stages, monochrome center bars,
       0,
       `${tc.name}: reversed order must have 0 bsgsMissing`,
     );
+  }
+
+  // 5. Full honest center 3-cycles (e.g. [F' 2D2 F, M2] = Bd -> Fu -> Fl, NOT a contracted 2-swap!)
+  {
+    const userCube = closeImpliedBonds5(0x100000001000000000000000101a001a100000c400n);
+    const decomp = decomposeBandagedPieces5(userCube);
+    const seq = ["F'", '2D2', 'F', 'M2', "F'", '2D2', 'F', 'M2'];
+    assert.equal(applySequence5(userCube, seq), userCube);
+    const pa = analyzeCompactPieceState5(getCompactStateAfterMoves5(seq), decomp);
+    assert.equal(pa.byGroup.size, 1);
+    const tc = pa.byGroup.get('tcenters');
+    assert.ok(tc);
+    assert.equal(tc.cycles.length, 1);
+    assert.deepEqual(
+      tc.cycles[0].map((p) => p.name),
+      ['Bd', 'Fu', 'Fl'],
+    );
+
+    // Commutator [B 2R' B', U' 2L U] is a 2+2 X-center swap (Bdl <-> Ubr) + (Dfl <-> Dfr):
+    // must surface the same-face Dfl <-> Dfr swap instead of hiding it as a fake 2-swap!
+    const swap22Seq = ['B', "2R'", "B'", "U'", '2L', 'U', 'B', '2R', "B'", "U'", "2L'", 'U'];
+    const pa22 = analyzeCompactPieceState5(
+      getCompactStateAfterMoves5(swap22Seq),
+      decomposeBandagedPieces5(0n),
+    );
+    assert.equal(pa22.byGroup.size, 1);
+    const xc22 = pa22.byGroup.get('xcenters');
+    assert.equal(xc22.cycles.length, 2);
+    assert.equal(xc22.affectedCount, 4);
   }
 });

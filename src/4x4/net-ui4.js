@@ -1,7 +1,7 @@
 // Interactive SVG net component for a bandaged 4x4x4 cube (108 unique surface bonds).
 // Matches the exact visual style and API of src/net-ui.js (CubeNet).
 
-import { NET_FACES_4, getBit4, stickerToCubie4, toggleBit4 } from './cube4.js';
+import { NET_FACES_4, getBit4, setBit4, stickerToCubie4, toggleBit4 } from './cube4.js';
 import { cubieSlotName4 } from './cubie4.js';
 
 export { NET_FACES_4 };
@@ -30,8 +30,32 @@ export class CubeNet4 {
     this.controls = [];
     this.activeControlIdx = 0;
 
+    // Drag-to-paint seam state
+    this._paintTarget = null; // null | boolean (true = bond, false = unbond)
+    this._paintDirty = false;
+    this._onWindowPointerUp = () => {
+      if (this._paintTarget !== null) {
+        this._paintTarget = null;
+        if (this._paintDirty && this.onChange) {
+          this._paintDirty = false;
+          this.onChange(this.state);
+        }
+      }
+    };
+
     this._render();
     this._syncAll();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pointerup', this._onWindowPointerUp);
+      window.addEventListener('pointercancel', this._onWindowPointerUp);
+    }
+  }
+
+  destroy() {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointerup', this._onWindowPointerUp);
+      window.removeEventListener('pointercancel', this._onWindowPointerUp);
+    }
   }
 
   getState() {
@@ -53,6 +77,13 @@ export class CubeNet4 {
     if (this.onChange) {
       this.onChange(this.state);
     }
+  }
+
+  _setBondQuiet(bondId, val) {
+    if (getBit4(this.state, bondId) === val) return;
+    this.state = setBit4(this.state, bondId, val);
+    this._syncBond(bondId);
+    this._paintDirty = true;
   }
 
   _setActiveControl(idx, { focus = false } = {}) {
@@ -108,10 +139,16 @@ export class CubeNet4 {
     const ctrlIdx = this.controls.length;
     this.controls.push({ el: group, cx, cy });
     group.setAttribute('tabindex', ctrlIdx === 0 ? '0' : '-1');
+    group.setAttribute('data-seam-bond', String(bondId));
 
-    group.addEventListener('click', () => {
+    group.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
       this._setActiveControl(ctrlIdx);
-      this._toggleBond(bondId);
+      const nextVal = !getBit4(this.state, bondId);
+      this._paintTarget = nextVal;
+      this._paintDirty = false;
+      this._setBondQuiet(bondId, nextVal);
     });
     group.addEventListener('focus', () => {
       if (this.activeControlIdx !== ctrlIdx) {
@@ -138,7 +175,12 @@ export class CubeNet4 {
         this._setActiveControl(this.controls.length - 1, { focus: true });
       }
     });
-    group.addEventListener('pointerenter', () => this._setHover(bondId, true));
+    group.addEventListener('pointerenter', () => {
+      this._setHover(bondId, true);
+      if (this._paintTarget !== null) {
+        this._setBondQuiet(bondId, this._paintTarget);
+      }
+    });
     group.addEventListener('pointerleave', () => this._setHover(bondId, false));
   }
 
@@ -314,6 +356,13 @@ export class CubeNet4 {
 
       svg.appendChild(faceGroup);
     }
+
+    svg.addEventListener('pointermove', (e) => {
+      if (this._paintTarget === null || e.pointerType === 'mouse') return;
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const seam = el?.closest?.('[data-seam-bond]');
+      if (seam) this._setBondQuiet(Number(seam.getAttribute('data-seam-bond')), this._paintTarget);
+    });
 
     this.container.replaceChildren(svg);
   }

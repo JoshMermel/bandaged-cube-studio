@@ -407,6 +407,10 @@ code {
   fill: transparent;
 }
 
+.seam-control {
+  touch-action: none;
+}
+
 .seam-control.is-bonded .bond-line {
   opacity: 0;
 }

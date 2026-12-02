@@ -97,7 +97,7 @@ const PUZZLES = {
     cutUnit: 'faces',
     scrambleSteps: 14,
     setupHint:
-      'Click seams on the net to bandage adjacent pieces, click centers to lock them to the core, or paste a hex code. Both tools below automatically use this solved shape.',
+      'Click or drag across seams on the net to bandage adjacent pieces, click centers to lock them to the core, or paste a hex code. Both tools below automatically use this solved shape.',
     footerNotationHtml:
       'Notation: <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times, <code>M/E/S</code> = middle slices, <code>↻</code>/<code>↺</code> = CW/CCW corner twist.',
     doTurn,
@@ -130,7 +130,7 @@ const PUZZLES = {
     cutUnit: 'cuts',
     scrambleSteps: 10,
     setupHint:
-      'Click seams on the 4×4 net to bandage adjacent pieces, or paste a 108-bit hex code. Both tools below automatically use this solved shape.',
+      'Click or drag across seams on the 4×4 net to bandage adjacent pieces, or paste a 108-bit hex code. Both tools below automatically use this solved shape.',
     footerNotationHtml:
       'Notation: <code>Rw/Uw/Fw</code> = 2-layer wide turns, <code>2R/2L/2U/2D/2F/2B</code> = inner single slices, <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times.',
     doTurn: doTurn4,

@@ -114,7 +114,7 @@ function assertEveryStageAlgIsLegalAndPreservesEarlier(cube, stages) {
   }
 }
 
-test('4x4x4 indistinguishable-center analyzer treats Nicklas [2R, U\' 2L\' U] as a pure 2-center swap', () => {
+test('4x4x4 center analyzer reports Nicklas [2R, U\' 2L\' U] as a full honest 3-cycle (while ignoring pure same-face spins)', () => {
   const decomp = decomposeBandagedPieces4(0n);
   assert.equal(decomp.pieces.length, 56);
 
@@ -123,9 +123,24 @@ test('4x4x4 indistinguishable-center analyzer treats Nicklas [2R, U\' 2L\' U] as
   assert.equal(pa.byGroup.size, 1);
   const cg = pa.byGroup.get('centers');
   assert.ok(cg);
-  assert.equal(cg.affectedCount, 2);
+  assert.equal(cg.affectedCount, 3);
   assert.equal(cg.cycles.length, 1);
-  assert.equal(cg.cycles[0].length, 2);
+  assert.equal(cg.cycles[0].length, 3);
+
+  // Pure same-face U center spin still has zero visible center effect
+  const uTurn = analyzeCompactPieceState4(getCompactStateAfterMoves4(['U']), decomp);
+  assert.equal(uTurn.byGroup.has('centers'), false);
+
+  // Commutator [B 2R' B', U' 2L U] is a 2+2 center swap (cross-face + same-face):
+  // both 2-cycles must be shown so the same-face swap isn't hidden on a scrambled cube!
+  const swap22 = analyzeCompactPieceState4(
+    getCompactStateAfterMoves4(['B', "2R'", "B'", "U'", '2L', 'U', 'B', '2R', "B'", "U'", "2L'", 'U']),
+    decomp,
+  );
+  assert.equal(swap22.byGroup.size, 1);
+  const cg22 = swap22.byGroup.get('centers');
+  assert.equal(cg22.cycles.length, 2);
+  assert.equal(cg22.affectedCount, 4);
 });
 
 test('buildGuideData4 handles locked 4x4x4 cleanly', () => {
@@ -133,7 +148,7 @@ test('buildGuideData4 handles locked 4x4x4 cleanly', () => {
   assert.equal(res.status, 'locked');
 });
 
-test('Unbandaged 4x4x4 guide picks Cage order, achieves 0 BSGS missing, and includes center 2-swap & wing parity', () => {
+test('Unbandaged 4x4x4 guide picks Cage order, achieves 0 BSGS missing, and includes center 3-cycle & wing parity', () => {
   const guide = buildGuideData4(0n, { depth: 'fast' });
   assert.equal(guide.status, 'ready');
   // Cage order solves centers AFTER wings to dodge the OLL parity wall!
@@ -149,9 +164,9 @@ test('Unbandaged 4x4x4 guide picks Cage order, achieves 0 BSGS missing, and incl
     assert.equal(s.bsgsMissing, 0, `Stage ${s.stageKey} had ${s.bsgsMissing} BSGS missing`);
   }
 
-  // Centers stage should have an 8-move 2-center swap (Nicklas!)
+  // Centers stage should have an 8-move center 3-cycle (Nicklas!)
   const centerStage = stages.find((s) => s.stageKey === 'centers');
-  assert.ok(centerStage.algorithms.some((a) => a.tag === 'swap' && a.rawMoves.length <= 8));
+  assert.ok(centerStage.algorithms.some((a) => a.tag === '3-cycle' && a.rawMoves.length <= 8));
 
   // Wings stage should have an odd-parity wing mover (dodging 15-move OLL parity!)
   const wingStage = stages.find((s) => s.stageKey === 'wings');

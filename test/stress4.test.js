@@ -584,33 +584,32 @@ test('Adversarial 4x4x4 regressions: pure-center blocks, BSGS spanning, reordere
     assert.equal(centers.trueGroupIndex, 1n);
   }
 
-  // 5. Inverted 4x4x4 center algorithms (e.g. Nicklas 3-cycle contracted to visual 2-swap)
-  //    expose exact `invGroupEffects` and `invHeadline` matching the actual inverse stickers
+  // 5. Inverted 4x4x4 center algorithms (e.g. Nicklas 3-cycle across 2 faces)
+  //    expose full 3-cycle `headline` and exact reversed `invHeadline` matching the actual inverse cycle
   {
     const data = buildGuideData4(0n, { depth: 'fast' });
     const stages = curateStages4(data, data.defaultStageOrder);
     const centers = stages.find((s) => s.stageKey === 'centers');
-    const nicklas = centers.algorithms.find((a) => a.tag === 'swap');
-    assert.ok(nicklas, 'Expected center 2-swap on unbandaged 4x4x4');
-    assert.equal(nicklas.isSelfInverse, false, 'Center 3-cycle swap is not visually self-inverse');
-    assert.ok(nicklas.invGroupEffects?.centers, 'Expected exact invGroupEffects.centers');
+    const nicklas = centers.algorithms.find((a) => a.tag === '3-cycle');
+    assert.ok(nicklas, 'Expected center 3-cycle on unbandaged 4x4x4');
+    assert.equal(nicklas.groupEffects.centers.cycles[0].length, 3);
+    assert.equal(nicklas.isSelfInverse, false, 'Center 3-cycle is not self-inverse');
+    assert.notEqual(nicklas.invHeadline, nicklas.headline, '3-cycle invHeadline should reverse direction');
     const invMoves = simplifySequence4(invertSequence4(nicklas.rawMoves));
     const invPa = analyzeCompactPieceState4(
       getCompactStateAfterMoves4(invMoves),
       decomposeBandagedPieces4(0n),
     );
-    const actualInvNames = invPa.byGroup
-      .get('centers')
-      .cycles[0].map((p) => p.name)
-      .sort();
-    const storedInvNames = nicklas.invGroupEffects.centers.cycles[0].slice().sort();
-    assert.deepEqual(storedInvNames, actualInvNames);
-    const invHeadline = formatStageHeadline4(
-      nicklas.invGroupEffects.centers,
-      data.stageMeta.centers,
-      false,
-    );
-    assert.equal(nicklas.invHeadline, invHeadline);
+    const invCg = invPa.byGroup.get('centers');
+    assert.equal(invCg.cycles[0].length, 3);
+    const actualInvGe = {
+      kind: invCg.kind,
+      cycles: invCg.cycles.map((ch) => ch.map((p) => p.name)),
+      inPlace: [],
+      affectedCount: invCg.affectedCount,
+    };
+    const expectedInvHeadline = formatStageHeadline4(actualInvGe, data.stageMeta.centers, false);
+    assert.equal(nicklas.invHeadline, expectedInvHeadline);
   }
 
   // 6. Uppercase 0X prefix parses cleanly

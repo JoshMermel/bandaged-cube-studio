@@ -3,7 +3,7 @@
 // Pure geometry data (NET_FACES) is exported separately so unit tests can
 // verify bond placement against src/cube.js without needing a DOM.
 
-import { NET_FACES, getBit, toggleBit } from './cube.js';
+import { NET_FACES, getBit, setBit, toggleBit } from './cube.js';
 import { cubieSlotName } from './cubie.js';
 import { stickerToCubie } from './symmetry.js';
 
@@ -37,8 +37,32 @@ export class CubeNet {
     this.controls = [];
     this.activeControlIdx = 0;
 
+    // Drag-to-paint seam state
+    this._paintTarget = null; // null | boolean (true = bond, false = unbond)
+    this._paintDirty = false;
+    this._onWindowPointerUp = () => {
+      if (this._paintTarget !== null) {
+        this._paintTarget = null;
+        if (this._paintDirty && this.onChange) {
+          this._paintDirty = false;
+          this.onChange(this.state);
+        }
+      }
+    };
+
     this._render();
     this._syncAll();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pointerup', this._onWindowPointerUp);
+      window.addEventListener('pointercancel', this._onWindowPointerUp);
+    }
+  }
+
+  destroy() {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointerup', this._onWindowPointerUp);
+      window.removeEventListener('pointercancel', this._onWindowPointerUp);
+    }
   }
 
   getState() {
@@ -60,6 +84,13 @@ export class CubeNet {
     if (this.onChange) {
       this.onChange(this.state);
     }
+  }
+
+  _setBondQuiet(bondId, val) {
+    if (getBit(this.state, bondId) === val) return;
+    this.state = setBit(this.state, bondId, val);
+    this._syncBond(bondId);
+    this._paintDirty = true;
   }
 
   _setActiveControl(idx, { focus = false } = {}) {
@@ -105,7 +136,7 @@ export class CubeNet {
     }
   }
 
-  _registerBondGroup(bondId, group, cx, cy) {
+  _registerBondGroup(bondId, group, cx, cy, { isSeam = true } = {}) {
     let list = this.bondGroups.get(bondId);
     if (!list) {
       list = [];
@@ -117,10 +148,33 @@ export class CubeNet {
     this.controls.push({ el: group, cx, cy });
     group.setAttribute('tabindex', ctrlIdx === 0 ? '0' : '-1');
 
-    group.addEventListener('click', () => {
-      this._setActiveControl(ctrlIdx);
-      this._toggleBond(bondId);
-    });
+    if (isSeam) {
+      group.setAttribute('data-seam-bond', String(bondId));
+      group.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        this._setActiveControl(ctrlIdx);
+        const nextVal = !getBit(this.state, bondId);
+        this._paintTarget = nextVal;
+        this._paintDirty = false;
+        this._setBondQuiet(bondId, nextVal);
+      });
+      group.addEventListener('pointerenter', () => {
+        this._setHover(bondId, true);
+        if (this._paintTarget !== null) {
+          this._setBondQuiet(bondId, this._paintTarget);
+        }
+      });
+      group.addEventListener('pointerleave', () => this._setHover(bondId, false));
+    } else {
+      group.addEventListener('click', () => {
+        this._setActiveControl(ctrlIdx);
+        this._toggleBond(bondId);
+      });
+      group.addEventListener('pointerenter', () => this._setHover(bondId, true));
+      group.addEventListener('pointerleave', () => this._setHover(bondId, false));
+    }
+
     group.addEventListener('focus', () => {
       if (this.activeControlIdx !== ctrlIdx) {
         this._setActiveControl(ctrlIdx);
@@ -146,8 +200,6 @@ export class CubeNet {
         this._setActiveControl(this.controls.length - 1, { focus: true });
       }
     });
-    group.addEventListener('pointerenter', () => this._setHover(bondId, true));
-    group.addEventListener('pointerleave', () => this._setHover(bondId, false));
   }
 
   _setHover(bondId, hovered) {
@@ -257,7 +309,9 @@ export class CubeNet {
       );
       centerGroup.appendChild(lockMark);
 
-      this._registerBondGroup(def.centerBond, centerGroup, cx + CELL / 2, cy + CELL / 2);
+      this._registerBondGroup(def.centerBond, centerGroup, cx + CELL / 2, cy + CELL / 2, {
+        isSeam: false,
+      });
       faceGroup.appendChild(centerGroup);
 
       // Vertical seams (3 rows x 2 columns)
@@ -354,6 +408,13 @@ export class CubeNet {
 
       svg.appendChild(faceGroup);
     }
+
+    svg.addEventListener('pointermove', (e) => {
+      if (this._paintTarget === null || e.pointerType === 'mouse') return;
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const seam = el?.closest?.('[data-seam-bond]');
+      if (seam) this._setBondQuiet(Number(seam.getAttribute('data-seam-bond')), this._paintTarget);
+    });
 
     this.container.replaceChildren(svg);
   }
