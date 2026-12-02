@@ -3,7 +3,7 @@
 // get the full static app (including ES modules and the Web Worker).
 
 const CACHE_PREFIX = 'bandaged-cube-studio-';
-const CACHE_NAME = `${CACHE_PREFIX}v28`;
+const CACHE_NAME = `${CACHE_PREFIX}v30`;
 const NETWORK_TIMEOUT_MS = 3500;
 
 const PRECACHE_ASSETS = [

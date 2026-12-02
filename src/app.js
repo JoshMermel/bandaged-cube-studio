@@ -1185,6 +1185,27 @@ document.addEventListener('DOMContentLoaded', () => {
         sec.appendChild(noteP);
       }
 
+      if ((stage.setupMoves && stage.setupMoves.length > 0) || stage.commutatorTip) {
+        const tipP = document.createElement('p');
+        tipP.className = 'stage-tip';
+        if (stage.setupMoves && stage.setupMoves.length > 0) {
+          const lbl = document.createElement('span');
+          lbl.textContent = 'Useful setup moves [S : alg]: ';
+          tipP.appendChild(lbl);
+          stage.setupMoves.forEach((mv, idx) => {
+            if (idx > 0) tipP.appendChild(document.createTextNode(', '));
+            const code = document.createElement('code');
+            code.textContent = mv;
+            tipP.appendChild(code);
+          });
+          if (stage.commutatorTip) tipP.appendChild(document.createTextNode(' · '));
+        }
+        if (stage.commutatorTip) {
+          tipP.appendChild(document.createTextNode(stage.commutatorTip));
+        }
+        sec.appendChild(tipP);
+      }
+
       if (stage.algorithms.length > 0) {
         const ul = document.createElement('ul');
         ul.className = 'guide-alg-list';
@@ -1275,7 +1296,14 @@ document.addEventListener('DOMContentLoaded', () => {
           const actionsRow = document.createElement('div');
           actionsRow.className = 'alg-actions-row';
 
-          // Build deduplicated stage-distinct symmetry variants
+          const isStageSelfInverse = alg.isSelfInverse || Boolean(stageGe?.isSelfInverse);
+          let invRawMoves = null;
+          const getInvRawMoves = () => {
+            if (!invRawMoves) invRawMoves = P.simplifySequence(P.invertSequence(alg.rawMoves));
+            return invRawMoves;
+          };
+
+          // Build deduplicated stage-distinct symmetry variants (excluding mirrors identical to forward or inverse!)
           const symVariants = [{ sym: SYMS[0], nameMap: null }];
           const autSymIds = guideData.autSymIds || [];
           if (autSymIds.length > 1 && stageGe && cubieKeysByName) {
@@ -1295,6 +1323,9 @@ document.addEventListener('DOMContentLoaded', () => {
               return parts.join('|');
             };
             const seenSigs = new Set([stageSig(postState)]);
+            if (!isStageSelfInverse && alg.invExprText) {
+              seenSigs.add(stageSig(P.getStateAfterMoves(getInvRawMoves(), 1)));
+            }
             const orderedAuts = autSymIds
               .map((id) => SYMS[id])
               .filter((s) => s && !s.isIdentity)
@@ -1313,7 +1344,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
           const cardStateKey = `${stage.stageKey}::${alg.exprText}`;
           const savedCard = guideUiState.cardStateByKey.get(cardStateKey);
-          const isStageSelfInverse = alg.isSelfInverse || Boolean(stageGe?.isSelfInverse);
           let isInverted =
             Boolean(savedCard?.isInverted) && !isStageSelfInverse && Boolean(alg.invExprText);
           let symIdx =
@@ -1329,11 +1359,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 expandedRaw,
               });
             }
-          };
-          let invRawMoves = null;
-          const getInvRawMoves = () => {
-            if (!invRawMoves) invRawMoves = P.simplifySequence(P.invertSequence(alg.rawMoves));
-            return invRawMoves;
           };
           const getActiveMoves = () => {
             const baseMoves = isInverted ? getInvRawMoves() : alg.rawMoves;

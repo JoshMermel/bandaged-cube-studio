@@ -744,9 +744,23 @@ code {
 }
 
 .stage-note {
-  margin: 0 0 0.6rem;
+  margin: 0 0 0.5rem;
   font-size: 0.84rem;
   color: var(--muted);
+}
+
+.stage-tip {
+  margin: 0 0 0.6rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.stage-tip code {
+  color: var(--ink);
+  background: var(--bg-subtle);
+  padding: 0.05rem 0.28rem;
+  border-radius: 3px;
+  border: 1px solid var(--border-light);
 }
 
 .guide-alg-list {

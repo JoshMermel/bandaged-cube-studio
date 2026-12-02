@@ -358,4 +358,113 @@ test('4x4x4 usability audit regressions: conjugate power factoring, center ranki
     guide.stageMeta.wings,
   );
   assert.equal(mixed, 'Cycles unbandaged wings (FLd → DBr → FRu) (UBl ↔ URf)');
+
+  // 7. Commutator outer-conjugate factoring & per-stage setup tips on 0x13800000813013
+  const bCube = 0x13800000813013n;
+  const bGuide = buildGuideData4(bCube, { depth: 'deep' });
+  const bStages = curateStages4(bGuide, bGuide.defaultStageOrder);
+  const bWings = bStages.find((s) => s.stageKey === 'wings');
+  const bCenters = bStages.find((s) => s.stageKey === 'centers');
+  assert.ok(bWings && bCenters);
+  assert.ok(
+    bWings.algorithms.some((a) => a.exprText.startsWith('[Rw2 : [')),
+    `Expected [Rw2 : [A, B]] factored wing commutator, got: ${bWings.algorithms.map((a) => a.exprText).join(', ')}`,
+  );
+  assert.ok(
+    bCenters.setupMoves.includes('2U') && bCenters.setupMoves.includes('2F'),
+    `Expected 2U and 2F in 4x4 center setupMoves, got: ${bCenters.setupMoves}`,
+  );
+  assert.ok(bCenters.commutatorTip, 'Expected commutatorTip on 4x4 slice-commutator centers stage');
+});
+
+test('Expert solver feedback regressions: Burr 4 labels, AI 4x4 free Stage-1 re-grip, Bricks 4x4 wing flip & same-face centers', () => {
+  // 1. Burr 4: four colliding 2x1x1 block types must get unique role-disambiguated stage names
+  {
+    const burr = 0xf00009f9f0f000000000000f0fn;
+    const guide = buildGuideData4(burr, { depth: 'deep' });
+    assert.equal(guide.status, 'ready');
+    const stages = curateStages4(guide, guide.defaultStageOrder);
+    const labels = stages.map((s) => s.label);
+    assert.equal(new Set(labels).size, 4, `Expected 4 distinct stage labels on Burr 4, got ${labels}`);
+    for (const role of ['center', 'edge', 'corner-wing', 'wing-center']) {
+      assert.ok(
+        labels.some((l) => l.includes(role)),
+        `Expected a Burr 4 stage label containing "${role}", got ${labels}`,
+      );
+    }
+    for (const s of stages) {
+      assert.equal(s.bsgsMissing, 0);
+      assert.equal(s.trueGroupIndex, 1n);
+    }
+    // Corner-wing 2x1x1 blocks cannot flip in place, so their 3-cycle must not say "(with flips)"
+    const cwStage = stages.find((s) => s.label.includes('corner-wing'));
+    assert.ok(cwStage);
+    assert.ok(
+      cwStage.algorithms.every((a) => !a.headline.includes('(with flips)')),
+      `Non-orientable corner-wing block falsely annotated with flips: ${cwStage.algorithms.map((a) => a.headline)}`,
+    );
+  }
+
+  // 2. AI 4x4 variant: single symmetric 2x2x2 block at Stage 1 is a free whole-cube re-grip,
+  //    and moving it down to Stage 2 restores its in-place orientation algorithm with index 1.
+  {
+    const ai = 0xffffff000000fffn;
+    const guide = buildGuideData4(ai, { depth: 'deep' });
+    assert.equal(guide.status, 'ready');
+    const stages = curateStages4(guide, guide.defaultStageOrder);
+    assert.equal(stages[0].stageKey, 'block:2×2×2:1C3W3M');
+    assert.equal(stages[0].isFreeRegrip, true);
+    assert.equal(stages[0].solvedAutomatically, true);
+    assert.equal(stages[0].algorithms.length, 0);
+    for (const s of stages) {
+      assert.equal(s.bsgsMissing, 0);
+      assert.equal(s.trueGroupIndex, 1n);
+    }
+
+    // Reordering Stage 1 -> Stage 2 restores the orientation algorithm and keeps index 1
+    const movedOrder = guide.defaultStageOrder.slice();
+    [movedOrder[0], movedOrder[1]] = [movedOrder[1], movedOrder[0]];
+    const movedStages = curateStages4(guide, movedOrder);
+    assert.equal(movedStages[1].stageKey, 'block:2×2×2:1C3W3M');
+    assert.ok(!movedStages[1].isFreeRegrip);
+    assert.ok(movedStages[1].algorithms.length > 0);
+    assert.equal(movedStages[1].trueGroupIndex, 1n);
+  }
+
+  // 3. Grigr's Bricks 4x4: Stage 3 (wings) surfaces both a 3-cycle and a pure 2-wing dedge flip
+  //    with a reordering tip, and Stage 4 (centers) annotates same-face companion swaps.
+  {
+    const bricks = 0xfff8f1e0e03f000fc0000707n;
+    const guide = buildGuideData4(bricks, { depth: 'deep' });
+    assert.equal(guide.status, 'ready');
+    const stages = curateStages4(guide, guide.defaultStageOrder);
+    assertEveryStageAlgIsLegalAndPreservesEarlier(bricks, stages);
+    for (const s of stages) {
+      assert.equal(s.bsgsMissing, 0);
+      assert.equal(s.trueGroupIndex, 1n);
+    }
+
+    const wingStage = stages.find((s) => s.stageKey === 'wings');
+    assert.ok(wingStage);
+    assert.ok(
+      wingStage.algorithms.some((a) => a.tag === '3-cycle'),
+      `Expected explicit wing 3-cycle above the fold on Bricks 4x4, got ${wingStage.algorithms.map((a) => a.tag)}`,
+    );
+    const pureFlip = wingStage.algorithms.find((a) => a.tag === 'swap' && a.isPure);
+    assert.ok(
+      pureFlip,
+      `Expected pure 2-wing flip above the fold on Bricks 4x4, got ${wingStage.algorithms.map((a) => a.headline)}`,
+    );
+    assert.ok(
+      pureFlip.parityNote && pureFlip.parityNote.includes('↑'),
+      `Expected stage-reordering tip on long wing parity fix, got "${pureFlip.parityNote}"`,
+    );
+
+    const centerStage = stages.find((s) => s.stageKey === 'centers');
+    assert.ok(centerStage);
+    assert.ok(
+      centerStage.algorithms[0].headline.includes('(+ same-face '),
+      `Expected same-face companion center swap annotation, got "${centerStage.algorithms[0].headline}"`,
+    );
+  }
 });

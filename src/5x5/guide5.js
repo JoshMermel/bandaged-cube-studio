@@ -171,6 +171,38 @@ function describePieceLocation5(coords) {
   return `${ranked[0].name} block`;
 }
 
+function describeBlockRole5(c, m, w, fc, xc, tc) {
+  const hasE = m + w > 0;
+  const hasCen = fc + xc + tc > 0;
+  if (c === 0 && !hasE && hasCen) {
+    if (fc > 0) return 'fixed-center';
+    if (xc > 0 && tc === 0) return 'X-center';
+    if (tc > 0 && xc === 0) return '+-center';
+    return 'center';
+  }
+  if (c === 0 && hasE && !hasCen) {
+    if (m > 0 && w === 0) return 'midge';
+    if (w > 0 && m === 0) return 'wing';
+    return 'edge';
+  }
+  if (c > 0 && !hasE && !hasCen) return 'corner';
+  if (c > 0 && hasE && !hasCen) return 'corner-edge';
+  if (c === 0 && hasE && hasCen) return 'edge-center';
+  if (c > 0 && !hasE && hasCen) return 'corner-center';
+  return 'corner';
+}
+
+function formatBlockComp5(c, m, w, fc, xc, tc) {
+  const parts = [];
+  if (c > 0) parts.push(`${c}C`);
+  if (m > 0) parts.push(`${m}M`);
+  if (w > 0) parts.push(`${w}W`);
+  if (fc > 0) parts.push(`${fc}F`);
+  if (xc > 0) parts.push(`${xc}X`);
+  if (tc > 0) parts.push(`${tc}T`);
+  return parts.join('·');
+}
+
 const CUBIE_DIRS_5 = Object.freeze([
   [1, 0, 0], [-1, 0, 0],
   [0, 1, 0], [0, -1, 0],
@@ -379,6 +411,55 @@ export function decomposeBandagedPieces5(cube) {
     }
   }
 
+  // Disambiguate stage labels whenever distinct block compositions share a bounding shape
+  const blockGroupsByShape = new Map();
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (p.kind !== 'block') continue;
+    let gMap = blockGroupsByShape.get(p.shape);
+    if (!gMap) {
+      gMap = new Map();
+      blockGroupsByShape.set(p.shape, gMap);
+    }
+    let entry = gMap.get(p.groupKey);
+    if (!entry) {
+      let c = 0, m = 0, w = 0, fc = 0, xc = 0, tc = 0;
+      for (let k = 0; k < p.cubieIndices.length; k++) {
+        const kc = CUBIE_KIND_CODE_5[p.cubieIndices[k]];
+        if (kc === 0) c++;
+        else if (kc === 1) m++;
+        else if (kc === 2) w++;
+        else if (kc === 3) fc++;
+        else if (kc === 4) xc++;
+        else tc++;
+      }
+      entry = {
+        role: describeBlockRole5(c, m, w, fc, xc, tc),
+        comp: formatBlockComp5(c, m, w, fc, xc, tc),
+        list: [],
+      };
+      gMap.set(p.groupKey, entry);
+    }
+    entry.list.push(p);
+  }
+  for (const [shape, gMap] of blockGroupsByShape.entries()) {
+    if (gMap.size <= 1) continue;
+    const roleCounts = new Map();
+    for (const entry of gMap.values()) {
+      roleCounts.set(entry.role, (roleCounts.get(entry.role) || 0) + 1);
+    }
+    for (const entry of gMap.values()) {
+      const qual =
+        roleCounts.get(entry.role) > 1 ? `${entry.role} (${entry.comp})` : entry.role;
+      for (let i = 0; i < entry.list.length; i++) {
+        const p = entry.list[i];
+        p.groupLabel = `${shape} ${qual} blocks`;
+        p.singularLabel = `${shape} ${qual} block`;
+        p.pluralLabel = `${shape} ${qual} blocks`;
+      }
+    }
+  }
+
   return {
     pieces,
     fixedBlocks,
@@ -576,8 +657,119 @@ function makePowerExpr5(base, k) {
   return { kind: 'power', base, k, cost: base.cost + 2 + Math.ceil(Math.log2(k + 1)) };
 }
 
+function factorExactCommutatorParts5(moves) {
+  const n = moves.length;
+  if (n < 4 || n % 2 !== 0) return null;
+  const half = n / 2;
+  for (let aLen = 1; aLen < half; aLen++) {
+    const bLen = half - aLen;
+    let ok = true;
+    for (let i = 0; i < aLen; i++) {
+      if (moves[half + i] !== oppositeTurn5(moves[aLen - 1 - i])) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) continue;
+    for (let i = 0; i < bLen; i++) {
+      if (moves[half + aLen + i] !== oppositeTurn5(moves[aLen + bLen - 1 - i])) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      return { a: moves.slice(0, aLen), b: moves.slice(aLen, half) };
+    }
+  }
+  return null;
+}
+
 function makeCommExpr5(a, b) {
+  // Fast O(1) common outer conjugate factoring: [S A S', S B S'] = [S : [A, B]]
+  if (a.kind === 'raw' && b.kind === 'raw') {
+    const am = a.moves;
+    const bm = b.moves;
+    if (
+      am.length >= 3 &&
+      bm.length >= 3 &&
+      am[0] === bm[0] &&
+      am[0] === oppositeTurn5(am[am.length - 1]) &&
+      bm[0] === oppositeTurn5(bm[bm.length - 1])
+    ) {
+      let k = 0;
+      const maxK = Math.min((am.length - 1) >> 1, (bm.length - 1) >> 1);
+      while (
+        k < maxK &&
+        am[k] === bm[k] &&
+        am[k] === oppositeTurn5(am[am.length - 1 - k]) &&
+        bm[k] === oppositeTurn5(bm[bm.length - 1 - k])
+      ) {
+        k++;
+      }
+      if (k >= 1) {
+        return makeConjExpr5(
+          makeRawExpr5(am.slice(0, k)),
+          makeCommExpr5(
+            makeRawExpr5(am.slice(k, am.length - k)),
+            makeRawExpr5(bm.slice(k, bm.length - k)),
+          ),
+        );
+      }
+    }
+  } else if (
+    a.kind === 'conj' &&
+    b.kind === 'conj' &&
+    a.setup.kind === 'raw' &&
+    b.setup.kind === 'raw' &&
+    a.setup.moves.length > 0 &&
+    b.setup.moves.length > 0 &&
+    a.setup.moves[0] === b.setup.moves[0]
+  ) {
+    const sa = a.setup.moves;
+    const sb = b.setup.moves;
+    let k = 0;
+    const maxK = Math.min(sa.length, sb.length);
+    while (k < maxK && sa[k] === sb[k]) k++;
+    if (k >= 1) {
+      const remA = k === sa.length ? a.core : makeConjExpr5(makeRawExpr5(sa.slice(k)), a.core);
+      const remB = k === sb.length ? b.core : makeConjExpr5(makeRawExpr5(sb.slice(k)), b.core);
+      return makeConjExpr5(makeRawExpr5(sa.slice(0, k)), makeCommExpr5(remA, remB));
+    }
+  }
   return { kind: 'comm', a, b, cost: a.cost + b.cost + 2 };
+}
+
+function polishExpr5(expr) {
+  if (!expr) return expr;
+  if (expr.kind === 'conj') {
+    const core = polishExpr5(expr.core);
+    return core === expr.core ? expr : makeConjExpr5(expr.setup, core);
+  }
+  if (expr.kind === 'power') {
+    const base = polishExpr5(expr.base);
+    return base === expr.base ? expr : makePowerExpr5(base, expr.k);
+  }
+  if (expr.kind === 'comm') {
+    const raw = expandExprRaw5(expr);
+    const simp = simplifySequence5(raw);
+    if (simp.length < raw.length) {
+      const peeled = peelOuterConjugate5(simp);
+      if (peeled) {
+        const innerParts = factorExactCommutatorParts5(peeled.core);
+        if (innerParts) {
+          return makeConjExpr5(
+            makeRawExpr5(peeled.setup),
+            makeCommExpr5(makeRawExpr5(innerParts.a), makeRawExpr5(innerParts.b)),
+          );
+        }
+      }
+      const parts = factorExactCommutatorParts5(simp);
+      if (parts) {
+        return makeCommExpr5(makeRawExpr5(parts.a), makeRawExpr5(parts.b));
+      }
+    }
+  }
+  return expr;
 }
 
 function makeConjExpr5(setup, core) {
@@ -1255,6 +1447,88 @@ function formatGroupEffectSummary5(ge) {
   return parts.join(' ');
 }
 
+function pieceOuterAxisMask5(p) {
+  let minX = 3, maxX = -3, minY = 3, maxY = -3, minZ = 3, maxZ = -3;
+  for (let i = 0; i < p.cubieIndices.length; i++) {
+    const [x, y, z] = SOLVED_CUBIES_5[p.cubieIndices[i]].home;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  let mask = 0;
+  if (minX === maxX && Math.abs(minX) === 2) mask |= 1;
+  if (minY === maxY && Math.abs(minY) === 2) mask |= 2;
+  if (minZ === maxZ && Math.abs(minZ) === 2) mask |= 4;
+  return mask;
+}
+
+function isPieceSelfOrientable5(p) {
+  if (p.kind === 'corner' || p.kind === 'midge') return true;
+  if (p.kind !== 'block' || p.isMonoCenter) return false;
+  const set = new Set(p.cubieIndices);
+  for (let r = 1; r < 24; r++) {
+    const m = PROPER_ROTATIONS_5[r].mat;
+    let ok = true;
+    for (let i = 0; i < p.cubieIndices.length; i++) {
+      const [x, y, z] = SOLVED_CUBIES_5[p.cubieIndices[i]].home;
+      const nx = m[0][0] * x + m[0][1] * y + m[0][2] * z;
+      const ny = m[1][0] * x + m[1][1] * y + m[1][2] * z;
+      const nz = m[2][0] * x + m[2][1] * y + m[2][2] * z;
+      const dst = CUBIE_INDEX_BY_KEY_5.get(`${nx},${ny},${nz}`);
+      if (dst === undefined || !set.has(dst)) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+function classifyCycleReorientation5(chain, state) {
+  if (!chain || chain.length < 2) return null;
+  const p0 = chain[0];
+  if (p0.kind !== 'block' && p0.kind !== 'midge') return null;
+  if (p0.isMonoCenter) return null;
+  if (!isPieceSelfOrientable5(p0)) return null;
+
+  const mask0 = pieceOuterAxisMask5(p0);
+  const pop = ((mask0 & 1) ? 1 : 0) + ((mask0 & 2) ? 1 : 0) + ((mask0 & 4) ? 1 : 0);
+  const isTwoFace = pop === 2;
+  if (isTwoFace && chain.every((p) => pieceOuterAxisMask5(p) === mask0)) {
+    const axes = [];
+    if (mask0 & 1) axes.push(0);
+    if (mask0 & 2) axes.push(1);
+    if (mask0 & 4) axes.push(2);
+    const [axA, axB] = axes;
+    for (let i = 0; i < chain.length; i++) {
+      const m = PROPER_ROTATIONS_5[state.rot[chain[i].anchorCubieIdx]].mat;
+      if (m[axB][axA] !== 0) return 'flips';
+    }
+  }
+
+  const pL = powerCompact5(state, chain.length);
+  for (let i = 0; i < p0.cubieIndices.length; i++) {
+    const ci = p0.cubieIndices[i];
+    if (pL.perm[ci] !== ci || pL.rot[ci] !== 0) {
+      return isTwoFace ? 'flips' : 'reorient';
+    }
+  }
+  return null;
+}
+
+function isSameFaceCenterChain5(chain) {
+  if (!chain || chain.length < 2) return false;
+  const f0 = CENTER_HOME_FACE_5[chain[0].anchorCubieIdx];
+  for (let i = 1; i < chain.length; i++) {
+    if (CENTER_HOME_FACE_5[chain[i].anchorCubieIdx] !== f0) return false;
+  }
+  return true;
+}
+
 export function formatStageHeadline5(ge, meta, inverted = false, opts = {}) {
   const { nameMap = null, mirrorTwists = false } = opts;
   const mapName = (n) => (nameMap && nameMap[n] ? nameMap[n] : n);
@@ -1262,14 +1536,41 @@ export function formatStageHeadline5(ge, meta, inverted = false, opts = {}) {
   const labelPlur = meta.pluralLabel;
 
   const parts = [];
-  for (let i = 0; i < ge.cycles.length; i++) {
-    const cyc = ge.cycles[i].map(mapName);
-    const ordered = inverted ? [cyc[0], ...cyc.slice(1).reverse()] : cyc;
-    if (ordered.length === 2) {
-      parts.push(`Swap ${ordered[0]} ↔ ${ordered[1]}`);
-    } else {
-      parts.push(`${ordered.length}-cycle ${ordered.join(' → ')}`);
+  if (ge.cycles.length > 0) {
+    const sfFlags = ge.sameFaceFlags || null;
+    const crossCycles = [];
+    const sameCycles = [];
+    for (let i = 0; i < ge.cycles.length; i++) {
+      if (sfFlags && sfFlags[i]) sameCycles.push(ge.cycles[i]);
+      else crossCycles.push(ge.cycles[i]);
     }
+    const primaryCycles = crossCycles.length > 0 ? crossCycles : ge.cycles;
+    const extraSameCycles = crossCycles.length > 0 ? sameCycles : [];
+
+    const cycParts = [];
+    for (let i = 0; i < primaryCycles.length; i++) {
+      const cyc = primaryCycles[i].map(mapName);
+      const ordered = inverted ? [cyc[0], ...cyc.slice(1).reverse()] : cyc;
+      if (ordered.length === 2) {
+        cycParts.push(`Swap ${ordered[0]} ↔ ${ordered[1]}`);
+      } else {
+        cycParts.push(`${ordered.length}-cycle ${ordered.join(' → ')}`);
+      }
+    }
+    let cycStr = cycParts.join(' · ');
+    if (extraSameCycles.length > 0) {
+      const sameText = extraSameCycles
+        .map((c) => {
+          const mapped = c.map(mapName);
+          const seq = inverted && mapped.length > 2 ? [mapped[0], ...mapped.slice(1).reverse()] : mapped;
+          return seq.length === 2 ? seq.join(' ↔ ') : seq.join(' → ');
+        })
+        .join(', ');
+      cycStr += ` (+ same-face ${sameText})`;
+    } else if (ge.cycleReorientKind) {
+      cycStr += ge.cycleReorientKind === 'flips' ? ' (with flips)' : ' (with reorientation)';
+    }
+    parts.push(cycStr);
   }
   if (ge.inPlace.length > 0) {
     if (meta.groupKey === 'corners' && ge.cornerTwists) {
@@ -1283,6 +1584,15 @@ export function formatStageHeadline5(ge, meta, inverted = false, opts = {}) {
       parts.push(`Twist ${items.join(', ')}`);
     } else if (meta.groupKey === 'midges') {
       parts.push(`Flip ${ge.inPlace.map(mapName).join(', ')}`);
+    } else if (ge.cornerTwists) {
+      const items = ge.inPlace.map((origName) => {
+        const mapped = mapName(origName);
+        let tw = ge.cornerTwists[origName] || 0;
+        if (inverted && tw !== 0) tw = 3 - tw;
+        if (mirrorTwists && tw !== 0) tw = 3 - tw;
+        return tw === 1 ? `${mapped}↻` : tw === 2 ? `${mapped}↺` : mapped;
+      });
+      parts.push(`Orient ${items.join(', ')}`);
     } else {
       parts.push(`Orient ${ge.inPlace.map(mapName).join(', ')}`);
     }
@@ -1402,8 +1712,12 @@ export function curateStages5(guideData, stageOrder, options = {}) {
       if (disturbsEarlier) continue;
 
       let disturbedLater = 0;
+      let disturbedLaterGroups = 0;
       for (const [gk, g] of Object.entries(c.groupEffects)) {
-        if (gk !== stageKey && g.affectedCount > 0) disturbedLater += g.affectedCount;
+        if (gk !== stageKey && g.affectedCount > 0) {
+          disturbedLater += g.affectedCount;
+          disturbedLaterGroups++;
+        }
       }
       const isPure = disturbedLater === 0;
       const isCycle3 = ge.cycles.length === 1 && ge.cycles[0].length === 3 && ge.inPlace.length === 0;
@@ -1420,11 +1734,12 @@ export function curateStages5(guideData, stageOrder, options = {}) {
       else if (isDoubleSwap) tag = '2+2 swap';
       else if (isOdd) tag = 'parity';
 
-      const purityBonus = isPure ? 0 : 10 + disturbedLater * 1.5;
+      const purityBonus = isPure ? 0 : 2 + disturbedLaterGroups * 1.8;
       const simplicityScore =
-        c.cost +
+        c.rawMoves.length * 0.85 +
+        c.cost * 0.5 +
         purityBonus +
-        ge.affectedCount * 2.2 +
+        ge.affectedCount * 2.5 +
         (isCycle3 || isSwap2 || isPureOrient ? -6 : 0);
 
       const invGe = c.invGroupEffects?.[stageKey] || null;
@@ -1438,6 +1753,7 @@ export function curateStages5(guideData, stageOrder, options = {}) {
         isPure,
         isPureStage: isPure,
         disturbedLater,
+        disturbedLaterGroups,
         simplicityScore,
         isSelfInverse,
         headline: formatStageHeadline5(ge, meta, false),
@@ -1467,6 +1783,19 @@ export function curateStages5(guideData, stageOrder, options = {}) {
     const primary = eligible.find((c) => c.groupEffects[stageKey].cycles.length > 0);
     pick(primary);
 
+    // 1b. If the primary mover is a 2+2 swap or multi-cycle, surface an explicit 3-cycle above the fold
+    if (
+      primary &&
+      primary.tag !== '3-cycle' &&
+      primary.tag !== '2-swap' &&
+      meta.movableCount >= 3
+    ) {
+      const clean3Cycle = eligible.find(
+        (c) => c.tag === '3-cycle' && c.rawMoves.length <= 45 && !pickedSet.has(c.exprText),
+      );
+      pick(clean3Cycle);
+    }
+
     // 2. Orientation generator (corner twist / midge flip / block orient)
     const orientAlg = eligible.find(
       (c) => c.groupEffects[stageKey].cycles.length === 0 && c.groupEffects[stageKey].inPlace.length > 0,
@@ -1477,10 +1806,41 @@ export function curateStages5(guideData, stageOrder, options = {}) {
     if (stageKey !== 'xcenters' && stageKey !== 'tcenters') {
       const hasOddAlready = picked.some((c) => c.oddByGroup[stageKey]);
       if (!hasOddAlready) {
+        const isSameDedgeWingFlip5 = (c) => {
+          if (stageKey !== 'wings' || c.tag !== '2-swap') return false;
+          const cyc = c.groupEffects[stageKey]?.cycles?.[0];
+          return cyc && cyc.length === 2 && cyc[0].slice(0, 2) === cyc[1].slice(0, 2);
+        };
+        const oddScore5 = (c) =>
+          c.groupEffects[stageKey].affectedCount * 12 +
+          c.cost * 0.5 +
+          c.rawMoves.length * 0.85 +
+          c.disturbedLaterGroups * 3 -
+          (c.rawMoves.length <= 4 ? 35 : 0) -
+          (isSameDedgeWingFlip5(c) ? 10 : 0);
         const oddAlg = eligible
           .filter((c) => c.oddByGroup[stageKey])
-          .sort((a, b) => a.cost - b.cost || a.simplicityScore - b.simplicityScore)[0];
-        pick(oddAlg);
+          .sort((a, b) => oddScore5(a) - oddScore5(b) || a.rawMoves.length - b.rawMoves.length)[0];
+        if (oddAlg) {
+          const aff = oddAlg.groupEffects[stageKey].affectedCount;
+          const reorderTip =
+            sIdx > 0 && (oddAlg.rawMoves.length >= 24 || (aff >= 4 && oddAlg.rawMoves.length >= 15))
+              ? ' Tip: moving this stage earlier with ↑ may yield a shorter parity fix.'
+              : '';
+          pick(
+            reorderTip
+              ? {
+                  ...oddAlg,
+                  isParityFix: true,
+                  parityNote:
+                    (aff <= 2
+                      ? 'Fixes odd parity (3-cycles alone stay even).'
+                      : 'Fixes odd parity (3-cycles alone stay even; use before placing pieces or clean up with 3-cycles).') +
+                    reorderTip,
+                }
+              : oddAlg,
+          );
+        }
       }
     }
 
@@ -1732,6 +2092,141 @@ export function curateStages5(guideData, stageOrder, options = {}) {
       for (let i = 0; i < stages.length; i++) {
         stages[i].trueGroupIndex = trueGroupIndex;
       }
+    }
+  }
+
+  // Attach human-friendly per-stage setup moves & commutator variation tips
+  if (!skipGroupClosure) {
+    const SLICE_COMM_RE_5 = /\[(?:(?:2[UDFBRL]|[MES])[2']?,\s*[^,\]]+|[^,\]]+,\s*(?:2[UDFBRL]|[MES])[2']?)\]/;
+    const seenEarlier = new Set();
+    for (let sIdx = 0; sIdx < stages.length; sIdx++) {
+      const stage = stages[sIdx];
+      const sk = stage.stageKey;
+      const setupMoves = [];
+      let commutatorTip = null;
+      if (!stage.solvedAutomatically && !stage.isCoupled && stage.movableCount >= 3 && stage.algorithms.length > 0) {
+        const isCenterStage = sk === 'xcenters' || sk === 'tcenters' || stageMeta[sk]?.isMonoCenter;
+        const earlierCenters = [];
+        if (!isCenterStage) {
+          for (const ek of seenEarlier) {
+            if (ek === 'xcenters' || ek === 'tcenters' || stageMeta[ek]?.isMonoCenter) {
+              earlierCenters.push(ek);
+            }
+          }
+        }
+        const safeSetup = (c) => {
+          if (!c.groupEffects[sk]?.affectedCount) return false;
+          for (let i = 0; i < earlierCenters.length; i++) {
+            if (c.groupEffects[earlierCenters[i]]?.affectedCount) return false;
+          }
+          return true;
+        };
+        const namesOf = (ge) => {
+          const out = [];
+          if (!ge) return out;
+          for (const cyc of ge.cycles) for (const n of cyc) out.push(n);
+          for (const n of ge.inPlace) out.push(n);
+          return out;
+        };
+        const reached = new Set();
+        for (const a of stage.algorithms) {
+          for (const n of namesOf(a.groupEffects[sk])) reached.add(n);
+        }
+
+        // Tier 1: ALL distinct 1-move shape-preserving setups directly from easySetupMoves
+        const used1Base = new Set();
+        const oneMoveCycles = [];
+        const easyList = guideData.easySetupMoves || [];
+        const easySet = new Set(easyList);
+        for (let i = 0; i < easyList.length; i++) {
+          const mv = easyList[i];
+          const base = mv.replace(/[2']$/, '');
+          if (used1Base.has(base)) continue;
+          const disp = easySet.has(base) ? base : mv;
+          used1Base.add(base);
+          if (!guideData.decomp || !COMPACT_MOVES_5[disp]) continue;
+          const pa1 = analyzeCompactPieceState5(COMPACT_MOVES_5[disp], guideData.decomp);
+          const g1 = pa1.byGroup.get(sk);
+          if (!g1 || g1.affectedCount === 0) continue;
+          let touchesEarlierCenter = false;
+          for (let ci = 0; ci < earlierCenters.length; ci++) {
+            if (pa1.byGroup.get(earlierCenters[ci])?.affectedCount) {
+              touchesEarlierCenter = true;
+              break;
+            }
+          }
+          if (touchesEarlierCenter) continue;
+          if (setupMoves.length < 4) setupMoves.push(disp);
+          oneMoveCycles.push(g1.cycles.map((ch) => ch.map((p) => p.name)));
+        }
+        const propagateEasy = () => {
+          let changed = true;
+          while (changed) {
+            changed = false;
+            for (const cycs of oneMoveCycles) {
+              for (const cyc of cycs) {
+                if (cyc.some((n) => reached.has(n))) {
+                  for (const n of cyc) {
+                    if (!reached.has(n)) {
+                      reached.add(n);
+                      changed = true;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        };
+        propagateEasy();
+
+        // Tier 2: shortest 2..5 move bridging setups (strongly prefer 2-3 move triggers!)
+        const shortPool = candidates
+          .filter((c) => c.rawMoves.length >= 2 && c.rawMoves.length <= 5 && safeSetup(c))
+          .sort((a, b) => a.rawMoves.length - b.rawMoves.length || a.cost - b.cost);
+        const usedSetupStr = new Set(setupMoves);
+        while (reached.size < stage.movableCount && setupMoves.length < 5) {
+          let best = null;
+          let bestScore = -Infinity;
+          for (const c of shortPool) {
+            const s = c.rawMoves.join(' ');
+            if (usedSetupStr.has(s)) continue;
+            let hitsReached = false;
+            let newCount = 0;
+            for (const cyc of c.groupEffects[sk].cycles) {
+              let cycHasReached = false;
+              let cycNew = 0;
+              for (const n of cyc) {
+                if (reached.has(n)) cycHasReached = true;
+                else cycNew++;
+              }
+              if (cycHasReached && cycNew > 0) {
+                hitsReached = true;
+                newCount += cycNew;
+              }
+            }
+            if (newCount === 0) continue;
+            const sc = (hitsReached ? 1000 : 0) - c.rawMoves.length * 30 + Math.min(newCount, 6) * 3;
+            if (sc > bestScore) {
+              bestScore = sc;
+              best = c;
+            }
+          }
+          if (!best) break;
+          const s = best.rawMoves.join(' ');
+          usedSetupStr.add(s);
+          setupMoves.push(s);
+          for (const n of namesOf(best.groupEffects[sk])) reached.add(n);
+          propagateEasy();
+        }
+
+        if (stage.algorithms.some((a) => a.isPure && SLICE_COMM_RE_5.test(a.exprText))) {
+          commutatorTip =
+            'On [A, B] slice commutators, changing the single-slice turn (e.g. 2U ↔ 2U\' ↔ 2U2 or E ↔ E\' ↔ E2) cycles other pieces in the same slice ring.';
+        }
+      }
+      stage.setupMoves = setupMoves;
+      stage.commutatorTip = commutatorTip;
+      seenEarlier.add(sk);
     }
   }
 
@@ -2328,6 +2823,123 @@ export function buildGuideData5(inputCube, options = {}) {
     }
   }
 
+  // Round 5: Orientation extraction (corners, midges, & orientable blocks) + wing 2-swap cancellation
+  {
+    const orientableGroups5 = new Set();
+    for (let i = 0; i < decomp.pieces.length; i++) {
+      const p = decomp.pieces[i];
+      if (p.kind === 'corner' || p.kind === 'midge' || (p.kind === 'block' && !p.isMonoCenter)) {
+        orientableGroups5.add(p.groupKey);
+      }
+    }
+    const snapEntries = Array.from(candidateMap.values());
+    for (const gk of orientableGroups5) {
+      const bySupport = new Map();
+      for (let i = 0; i < snapEntries.length; i++) {
+        const e = snapEntries[i];
+        if (e.pa.byGroup.size !== 1 || e.pa.totalAffectedPieces > 4) continue;
+        const g = e.pa.byGroup.get(gk);
+        if (!g || g.cycles.length === 0) continue;
+        const ids = [];
+        for (const ch of g.cycles) for (const p of ch) ids.push(p.id);
+        for (const p of g.inPlace) ids.push(p.id);
+        ids.sort((a, b) => a - b);
+        const supKey = ids.join(',');
+        let list = bySupport.get(supKey);
+        if (!list) {
+          list = [];
+          bySupport.set(supKey, list);
+        }
+        if (list.length < 8) list.push(e);
+      }
+      for (const list of bySupport.values()) {
+        if (list.length < 2) continue;
+        const withInv = list.map((e) => ({ ...e, invState: invertCompact5(e.state) }));
+        for (let i = 0; i < withInv.length; i++) {
+          for (let j = i + 1; j < withInv.length; j++) {
+            composeCompactInto5(withInv[i].state, withInv[j].state, scratchA);
+            if (quickCheckState5(scratchA, 12) > 0) {
+              registerCandidate(makeProdExpr5(withInv[i].expr, withInv[j].expr), scratchA, {
+                maxAffected: 12,
+                extractPowers: false,
+              });
+            }
+            composeCompactInto5(withInv[i].state, withInv[j].invState, scratchA);
+            if (quickCheckState5(scratchA, 12) > 0) {
+              registerCandidate(
+                makeProdExpr5(withInv[i].expr, invertExpr5(withInv[j].expr)),
+                scratchA,
+                { maxAffected: 12, extractPowers: false },
+              );
+            }
+          }
+        }
+      }
+    }
+
+    // Wing 2-swap cancellation if odd wing candidates exist without a pure 2-wing swap
+    let hasPureWing2Swap = false;
+    const oddWingPool = [];
+    const evenWingPool = [];
+    for (let i = 0; i < snapEntries.length; i++) {
+      const e = snapEntries[i];
+      const wg = e.pa.byGroup.get('wings');
+      if (!wg || wg.affectedCount === 0) continue;
+      let onlyWingOrCenter = true;
+      for (const gk of e.pa.byGroup.keys()) {
+        if (gk !== 'wings' && gk !== 'tcenters' && gk !== 'xcenters') {
+          onlyWingOrCenter = false;
+          break;
+        }
+      }
+      if (!onlyWingOrCenter) continue;
+      let odd = 0;
+      for (let ci = 0; ci < wg.cycles.length; ci++) odd ^= (wg.cycles[ci].length - 1) & 1;
+      if (odd) {
+        if (e.pa.byGroup.size === 1 && wg.cycles.length === 1 && wg.cycles[0].length === 2) {
+          hasPureWing2Swap = true;
+          break;
+        }
+        if (wg.affectedCount <= 6) oddWingPool.push(e);
+      } else if (wg.affectedCount <= 4) {
+        evenWingPool.push(e);
+      }
+    }
+    if (!hasPureWing2Swap && oddWingPool.length > 0 && evenWingPool.length > 0) {
+      oddWingPool.sort((a, b) => a.expr.cost - b.expr.cost);
+      evenWingPool.sort((a, b) => a.expr.cost - b.expr.cost);
+      const topOdd = oddWingPool.slice(0, 6);
+      const topEven = evenWingPool.slice(0, 20).map((e) => ({ ...e, invState: invertCompact5(e.state) }));
+      for (let i = 0; i < topOdd.length; i++) {
+        const o = topOdd[i];
+        for (let j = 0; j < topEven.length; j++) {
+          const ev = topEven[j];
+          for (let inv = 0; inv < 2; inv++) {
+            composeCompactInto5(o.state, inv ? ev.invState : ev.state, scratchA);
+            const pa = analyzeCompactPieceState5(scratchA, decomp);
+            const wg = pa.byGroup.get('wings');
+            if (wg && wg.cycles.length === 1 && wg.cycles[0].length === 2) {
+              let ok = true;
+              for (const gk of pa.byGroup.keys()) {
+                if (gk !== 'wings' && gk !== 'tcenters' && gk !== 'xcenters') {
+                  ok = false;
+                  break;
+                }
+              }
+              if (ok) {
+                registerCandidate(
+                  makeProdExpr5(o.expr, inv ? invertExpr5(ev.expr) : ev.expr),
+                  scratchA,
+                  { maxAffected: 16, extractPowers: false },
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   // 3. Deduplicate modulo Aut(cube) x {id, inv} & verify legality
   if (onProgress) onProgress({ phase: 'verify', detail: 'Verifying 5×5×5 stages with 120-pt BSGS…' });
 
@@ -2346,10 +2958,19 @@ export function buildGuideData5(inputCube, options = {}) {
   for (let i = 0; i < sortedEntries.length; i++) {
     const entry = sortedEntries[i];
     if (seenOrbits.has(entry.visKey)) continue;
-    const rawMoves = expandExprMoves5(entry.expr);
+    let expr = entry.expr;
+    let rawMoves = expandExprMoves5(expr);
     if (rawMoves.length === 0 || !isLegalShapePreserving5(cube, rawMoves)) continue;
+    const polished = polishExpr5(expr);
+    if (polished !== expr) {
+      const pMoves = expandExprMoves5(polished);
+      if (pMoves.length === rawMoves.length && isLegalShapePreserving5(cube, pMoves)) {
+        expr = polished;
+        rawMoves = pMoves;
+      }
+    }
 
-    survivors.push({ ...entry, rawMoves });
+    survivors.push({ ...entry, expr, rawMoves });
     const inv = invertCompact5(entry.state);
     if (auts.length === 1) {
       seenOrbits.add(entry.visKey);
@@ -2536,12 +3157,21 @@ export function buildGuideData5(inputCube, options = {}) {
       singularLabel: info.singularLabel,
       pluralLabel: info.pluralLabel,
       kind: info.kind,
+      isMonoCenter: Boolean(info.allPieces[0]?.isMonoCenter),
       totalCount: info.allPieces.length,
       movableCount: info.movablePieces.length,
       stuckNames: info.stuckPieces.map((p) => p.name),
       easyClassByName: buildEasyClasses(info.allPieces),
       pieceCubieKeysByName,
     };
+  }
+
+  const monoCenterGroupKeys = new Set();
+  for (let i = 0; i < decomp.pieces.length; i++) {
+    const p = decomp.pieces[i];
+    if (p.kind === 'xcenter' || p.kind === 'tcenter' || p.isMonoCenter) {
+      monoCenterGroupKeys.add(p.groupKey);
+    }
   }
 
   const serializeGroupEffects = (pa, st, invSt = null) => {
@@ -2556,6 +3186,22 @@ export function buildGuideData5(inputCube, options = {}) {
         inPlace,
         affectedCount: g.affectedCount,
       };
+      if (monoCenterGroupKeys.has(gk) && g.cycles.length > 1) {
+        const flags = g.cycles.map((ch) => isSameFaceCenterChain5(ch));
+        if (flags.some(Boolean) && flags.some((f) => !f)) {
+          geObj.sameFaceFlags = flags;
+        }
+      } else if ((g.kind === 'block' || g.kind === 'midge') && !monoCenterGroupKeys.has(gk) && g.cycles.length > 0) {
+        let reorientKind = null;
+        for (let ci = 0; ci < g.cycles.length; ci++) {
+          const rk = classifyCycleReorientation5(g.cycles[ci], st);
+          if (rk) {
+            reorientKind = rk;
+            if (rk === 'flips') break;
+          }
+        }
+        if (reorientKind) geObj.cycleReorientKind = reorientKind;
+      }
       if (invSt && g.inPlace.length > 0) {
         let inPlaceSelfInverse = true;
         for (let k = 0; k < g.inPlace.length && inPlaceSelfInverse; k++) {
@@ -2570,15 +3216,29 @@ export function buildGuideData5(inputCube, options = {}) {
         }
         geObj.inPlaceSelfInverse = inPlaceSelfInverse;
       }
-      if (gk === 'corners' && g.inPlace.length > 0) {
+      if ((gk === 'corners' || g.kind === 'block') && g.inPlace.length > 0) {
         const cornerTwists = {};
         for (let k = 0; k < g.inPlace.length; k++) {
           const p = g.inPlace[k];
-          const ci = p.anchorCubieIdx;
-          const tw = COMPACT_CORNER_TWIST_5[st.rot[ci] * 2 + CUBIE_CHIRALITY_5[ci]];
-          if (tw !== 0) cornerTwists[p.name] = tw;
+          let ci = -1;
+          if (gk === 'corners') {
+            ci = p.anchorCubieIdx;
+          } else {
+            let cornerCount = 0;
+            for (let j = 0; j < p.cubieIndices.length; j++) {
+              if (CUBIE_KIND_CODE_5[p.cubieIndices[j]] === 0) {
+                ci = p.cubieIndices[j];
+                cornerCount++;
+              }
+            }
+            if (cornerCount !== 1 || st.perm[ci] !== ci) ci = -1;
+          }
+          if (ci >= 0) {
+            const tw = COMPACT_CORNER_TWIST_5[st.rot[ci] * 2 + CUBIE_CHIRALITY_5[ci]];
+            if (tw !== 0) cornerTwists[p.name] = tw;
+          }
         }
-        geObj.cornerTwists = cornerTwists;
+        if (Object.keys(cornerTwists).length > 0) geObj.cornerTwists = cornerTwists;
       }
       geMap[gk] = geObj;
       let odd = 0;

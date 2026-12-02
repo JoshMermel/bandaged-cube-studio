@@ -599,9 +599,14 @@ export function parseCubeHex5(str) {
   }
 }
 
+const TWIZZLE_SLICE_MAP_5 = Object.freeze({ M: '3L', E: '3D', S: '3F' });
+
 export function formatTwizzleAlg5(movesOrExpr) {
   const raw = Array.isArray(movesOrExpr) ? movesOrExpr.join(' ') : String(movesOrExpr || '');
-  return raw.replace(/\)\s*×\s*(\d+)/g, ')$1').replace(/\s+:\s+/g, ': ');
+  return raw
+    .replace(/\)\s*×\s*(\d+)/g, ')$1')
+    .replace(/\s+:\s+/g, ': ')
+    .replace(/(?<![A-Za-z0-9])([MES])([2']?)(?![A-Za-z0-9'])/g, (_, m, mod) => `${TWIZZLE_SLICE_MAP_5[m]}${mod}`);
 }
 
 export function twizzleUrl5(movesOrExpr) {

@@ -17,6 +17,7 @@ import {
   buildGuideData5,
   curateStages5,
   decomposeBandagedPieces5,
+  formatStageHeadline5,
 } from '../src/5x5/guide5.js';
 import { getCompactStateAfterMoves5 } from '../src/5x5/cubie5.js';
 import { findShortestPath5 } from '../src/5x5/solver5.js';
@@ -547,9 +548,32 @@ test('Adversarial 5x5x5 regressions: auto-solved stages, monochrome center bars,
     assert.equal(xc22.affectedCount, 4);
   }
 
-  // 6. 5x5x5 power factoring never emits unfactored `(X ... X') × k` and twizzleUrl5 formats × / :
+  // 6. 5x5x5 power factoring never emits unfactored `(X ... X') × k` and twizzleUrl5 formats × / : / M-E-S
   {
     assert.equal(formatTwizzleAlg5('[U2 : (R2 F2) × 3]'), '[U2: (R2 F2)3]');
+    assert.equal(formatTwizzleAlg5('[D2, M]'), '[D2, 3L]');
+    assert.equal(formatTwizzleAlg5("[[D2, M'], 2U]"), "[[D2, 3L'], 2U]");
+    assert.equal(formatTwizzleAlg5("[E2 : (S Rw M') × 3]"), "[3D2: (3F Rw 3L')3]");
+
+    // Same-face companion center swap annotation in 5x5x5 headline
+    const xcHeadline = formatStageHeadline5(
+      {
+        kind: 'xcenter',
+        cycles: [['Bdl', 'Ubr'], ['Dfl', 'Dfr']],
+        sameFaceFlags: [false, true],
+        inPlace: [],
+        affectedCount: 4,
+      },
+      { groupKey: 'xcenters', singularLabel: 'unbandaged X-center', pluralLabel: 'unbandaged X-centers' },
+    );
+    assert.equal(xcHeadline, 'Swap Bdl ↔ Ubr (+ same-face Dfl ↔ Dfr) (unbandaged X-centers)');
+
+    // Colliding 2x1x1 block types on 5x5x5 get distinct role-disambiguated stage labels
+    const mixedBlocks5 = bondBox([0, 1], [2], [2]) | bondBox([-1, 0], [2], [-1]);
+    const mixedDecomp5 = decomposeBandagedPieces5(mixedBlocks5);
+    const blockLabels5 = new Set(mixedDecomp5.pieces.filter((p) => p.kind === 'block').map((p) => p.groupLabel));
+    assert.equal(blockLabels5.size, 2, `Expected 2 distinct 2x1x1 labels on 5x5x5, got ${[...blockLabels5]}`);
+
     const cube = bondBox([-2, -1], [-2, -1], [-2, -1]); // 2x2x2 DBL block on 5x5x5
     const data = buildGuideData5(cube, { depth: 'fast' });
     assert.equal(data.status, 'ready');
@@ -569,5 +593,42 @@ test('Adversarial 5x5x5 regressions: auto-solved stages, monochrome center bars,
         }
       }
     }
+  }
+
+  // 7. 5x5x5 blind-solve regressions on DBL 2x2x2 + UF 3x1x1:
+  //    block twist arrows, short early-stage orient/twist/flip algs, clean [S', Dw'], and setup tips
+  {
+    const cube = 0x8000000080000000000000230000000000230023n;
+    const data = buildGuideData5(cube, { depth: 'deep' });
+    const stages = curateStages5(data, data.defaultStageOrder);
+    const sBlock2 = stages.find((s) => s.stageKey.startsWith('block:2×2×2'));
+    const sBlock3 = stages.find((s) => s.stageKey.startsWith('block:3×1×1'));
+    const sCorners = stages.find((s) => s.stageKey === 'corners');
+    const sMidges = stages.find((s) => s.stageKey === 'midges');
+    const sXCenters = stages.find((s) => s.stageKey === 'xcenters');
+    assert.ok(sBlock2 && sBlock3 && sCorners && sMidges && sXCenters);
+
+    assert.ok(
+      /[↻↺]/.test(sBlock2.algorithms[0].headline) && /[↻↺]/.test(sBlock2.algorithms[0].invHeadline),
+      `Expected twist arrow on 2x2x2 block orient headline, got "${sBlock2.algorithms[0].headline}"`,
+    );
+    assert.notEqual(sBlock2.algorithms[0].headline, sBlock2.algorithms[0].invHeadline);
+    assert.ok(
+      sBlock3.algorithms[0].rawMoves.length <= 5,
+      `Expected short Stage 2 UF orient alg, got ${sBlock3.algorithms[0].rawMoves.length}m`,
+    );
+    const twistAlg = sCorners.algorithms.find((a) => a.tag === 'twist');
+    assert.ok(twistAlg && twistAlg.rawMoves.length <= 24, `Expected <=24m corner twist, got ${twistAlg?.rawMoves.length}m`);
+    const flipAlg = sMidges.algorithms.find((a) => a.tag === 'flip');
+    assert.ok(flipAlg && flipAlg.rawMoves.length <= 24, `Expected <=24m midge flip, got ${flipAlg?.rawMoves.length}m`);
+    assert.ok(
+      !sMidges.algorithms.some((a) => a.exprText === "[S', Dw' Bw']"),
+      'Redundant commuting Bw\' should be stripped from [S\', Dw\']',
+    );
+    assert.ok(
+      sXCenters.setupMoves.includes('2U') && sXCenters.setupMoves.includes('2F'),
+      `Expected 2U and 2F in 5x5 xcenters setupMoves, got: ${sXCenters.setupMoves}`,
+    );
+    assert.ok(sXCenters.commutatorTip, 'Expected commutatorTip on 5x5 xcenters stage');
   }
 });
