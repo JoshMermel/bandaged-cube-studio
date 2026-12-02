@@ -763,6 +763,12 @@ code {
   border: 1px solid var(--border-light);
 }
 
+.setup-effect {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
 .guide-alg-list {
   list-style: none;
   margin: 0;

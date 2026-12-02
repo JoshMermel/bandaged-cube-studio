@@ -134,7 +134,7 @@ const PUZZLES = {
     setupHint:
       'Click or drag across seams on the 4×4 net to bandage adjacent pieces, or paste a 108-bit hex code. Both tools below automatically use this solved shape.',
     footerNotationHtml:
-      'Notation: <code>Rw/Uw/Fw</code> = 2-layer wide turns, <code>2R..2B</code> = inner single slices, <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times, <code>↻</code>/<code>↺</code> = CW/CCW corner twist. Pieces: <code>UFR</code> corner, <code>UFr</code> wing, <code>Ufr</code> center (lowercase = adjacent faces); <code>U</code> = white (3D) / grey (net).',
+      'Notation: <code>Rw/Uw/Fw</code> = 2-layer wide turns, <code>2R..2B</code> = inner single slices, <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times, <code>↻</code>/<code>↺</code> = CW/CCW corner twist. Pieces: <code>UFR</code> corner, <code>UFr</code> wing, <code>Ufr</code> center, <code>U-f</code> 2×1×1 block (lowercase = adjacent faces); <code>U</code> = white (3D) / grey (net).',
     doTurn: doTurn4,
     formatCubeHex: formatCubeHex4,
     parseCubeHex: parseCubeHex4,
@@ -169,7 +169,7 @@ const PUZZLES = {
     setupHint:
       'Click or drag across seams on the 5×5 net to bandage adjacent pieces, or paste a 192-bit hex code. Both tools below automatically use this solved shape.',
     footerNotationHtml:
-      'Notation: <code>Rw..Bw</code> = 2-layer wide turns, <code>2R..2B</code> = inner single slices, <code>M/E/S</code> = middle slices, <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times, <code>↻</code>/<code>↺</code> = CW/CCW corner twist. Pieces: <code>UFR</code> corner, <code>UF</code> midge, <code>UFr</code> wing, <code>Uf</code> +-center, <code>Ufr</code> x-center; <code>U</code> = white (3D) / grey (net).',
+      'Notation: <code>Rw..Bw</code> = 2-layer wide turns, <code>2R..2B</code> = inner single slices, <code>M/E/S</code> = middle slices, <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times, <code>↻</code>/<code>↺</code> = CW/CCW corner twist. Pieces: <code>UFR</code> corner, <code>UF</code> midge, <code>UFr</code> wing, <code>Uf</code> +-center, <code>Ufr</code> x-center, <code>U-f</code> block; <code>U</code> = white (3D) / grey (net).',
     doTurn: doTurn5,
     formatCubeHex: formatCubeHex5,
     parseCubeHex: parseCubeHex5,
@@ -1185,18 +1185,29 @@ document.addEventListener('DOMContentLoaded', () => {
         sec.appendChild(noteP);
       }
 
-      if ((stage.setupMoves && stage.setupMoves.length > 0) || stage.commutatorTip) {
+      const setupDetails =
+        stage.setupMoveDetails && stage.setupMoveDetails.length > 0
+          ? stage.setupMoveDetails
+          : (stage.setupMoves || []).map((m) => ({ move: m, effect: '', fullEffect: '', isMulti: false }));
+      if (setupDetails.length > 0 || stage.commutatorTip) {
         const tipP = document.createElement('p');
         tipP.className = 'stage-tip';
-        if (stage.setupMoves && stage.setupMoves.length > 0) {
+        if (setupDetails.length > 0) {
           const lbl = document.createElement('span');
           lbl.textContent = 'Useful setup moves [S : alg]: ';
           tipP.appendChild(lbl);
-          stage.setupMoves.forEach((mv, idx) => {
+          setupDetails.forEach((item, idx) => {
             if (idx > 0) tipP.appendChild(document.createTextNode(', '));
             const code = document.createElement('code');
-            code.textContent = mv;
+            code.textContent = item.move;
+            if (item.fullEffect) code.title = `Moves ${item.fullEffect}`;
             tipP.appendChild(code);
+            if (item.isMulti && item.effect) {
+              const effSpan = document.createElement('span');
+              effSpan.className = 'setup-effect';
+              effSpan.textContent = ` (${item.effect})`;
+              tipP.appendChild(effSpan);
+            }
           });
           if (stage.commutatorTip) tipP.appendChild(document.createTextNode(' · '));
         }
@@ -1450,8 +1461,15 @@ document.addEventListener('DOMContentLoaded', () => {
             animWrap.append(animCanvas, ctrlBar, statusRow);
             col3d.appendChild(animWrap);
 
+            const variant = symVariants[symIdx];
+            const activeGe = isInverted && invStageGe ? invStageGe : stageGe;
+            const cam = preview3d.getCamera ? preview3d.getCamera() : {};
             animPlayer = P.createPlayer(animCanvas, {
               showFaceLabels: true,
+              dimUntouched: true,
+              highlightHomeKeys: buildHighlightKeys(variant.nameMap, activeGe),
+              yaw: cam.yaw,
+              pitch: cam.pitch,
               onStepChange: ({ stepIndex, totalSteps, playing }) => {
                 if (animPlayBtn) animPlayBtn.textContent = playing ? '⏸' : '▶';
                 if (animStepLabel) animStepLabel.textContent = `${stepIndex} / ${totalSteps}`;
@@ -1573,6 +1591,7 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             if (animPlayer) {
               animMoves = P.preparePlayerMoves(activeMoves);
+              animPlayer.setHighlight?.(buildHighlightKeys(variant.nameMap, activeGe));
               animPlayer.setBaseShape(cube);
               animPlayer.setAlgorithm(animMoves, { autoplay: false });
             }

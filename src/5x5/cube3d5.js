@@ -487,6 +487,9 @@ export function attachDraggableCube3D5(
   render();
   return {
     render,
+    getCamera() {
+      return { yaw, pitch };
+    },
     setState(nextState, { highlightHomeKeys: nextHighlight, recenter = false } = {}) {
       cubies = Array.isArray(nextState) ? nextState : nextState.cubies;
       if (nextHighlight !== undefined) {
@@ -530,13 +533,32 @@ function drawCubiePlastic5(ctx, cubie, animAxis, animAngle, cam, lightDir, cx, c
   }
 }
 
-function drawSlabStickersSeamless5(ctx, group, animAxis, animAngle, bonds, cam, lightDir, cx, cy, focal) {
+function drawSlabStickersSeamless5(
+  ctx,
+  group,
+  animAxis,
+  animAngle,
+  bonds,
+  cam,
+  lightDir,
+  cx,
+  cy,
+  focal,
+  { dimUntouched = false, highlightHomeKeys = null } = {},
+) {
   const xform = (pt) => (animAxis ? rotateAroundAxis(pt, animAxis, animAngle) : pt);
   const byPos = new Map();
   for (let i = 0; i < group.length; i++) {
     const c = group[i];
     byPos.set(`${c.pos[0]},${c.pos[1]},${c.pos[2]}`, c);
   }
+  const baseRgbFor = (c, code) => {
+    if (!dimUntouched) return FACE_COLORS[code];
+    const muted = highlightHomeKeys
+      ? !highlightHomeKeys.has(`${c.home[0]},${c.home[1]},${c.home[2]}`)
+      : isCubieSolved5(c);
+    return muted ? MUTED_COLOR : FACE_COLORS[code];
+  };
 
   const STICKER = 0.415;
   const LIFT = 0.505;
@@ -566,7 +588,7 @@ function drawSlabStickersSeamless5(ctx, group, animAxis, animAngle, bonds, cam, 
       const c = group[i];
       const code = c.stickers[dir];
       if (!code) continue;
-      const fill = shadeRgb(FACE_COLORS[code], shade);
+      const fill = shadeRgb(baseRgbFor(c, code), shade);
       drawQuad(ctx, rectOnCubie(c.pos, -STICKER, STICKER, -STICKER, STICKER), fill, cam, cx, cy, focal);
     }
 
@@ -575,7 +597,7 @@ function drawSlabStickersSeamless5(ctx, group, animAxis, animAngle, bonds, cam, 
       const c = group[i];
       const code = c.stickers[dir];
       if (!code) continue;
-      const fill = shadeRgb(FACE_COLORS[code], shade);
+      const fill = shadeRgb(baseRgbFor(c, code), shade);
 
       const pU = add3(c.pos, u);
       const cU = byPos.get(`${pU[0]},${pU[1]},${pU[2]}`);
@@ -612,8 +634,10 @@ export class Cube3DPlayer5 {
     this.ctx = canvas.getContext('2d');
     this.onStepChange = options.onStepChange || null;
 
-    this.yaw = DEFAULT_YAW;
-    this.pitch = DEFAULT_PITCH;
+    this.yaw = options.yaw ?? DEFAULT_YAW;
+    this.pitch = options.pitch ?? DEFAULT_PITCH;
+    this.dimUntouched = Boolean(options.dimUntouched);
+    this.highlightHomeKeys = options.highlightHomeKeys || null;
 
     this.baseBonds = 0n;
     this.currentBonds = 0n;
@@ -684,6 +708,11 @@ export class Cube3DPlayer5 {
   resetCamera() {
     this.yaw = DEFAULT_YAW;
     this.pitch = DEFAULT_PITCH;
+    this.render();
+  }
+
+  setHighlight(highlightHomeKeys) {
+    this.highlightHomeKeys = highlightHomeKeys || null;
     this.render();
   }
 
@@ -862,6 +891,8 @@ export class Cube3DPlayer5 {
         cy,
         focal,
         lockLineWidth: 2.0,
+        dimUntouched: this.dimUntouched,
+        highlightHomeKeys: this.highlightHomeKeys,
       });
       ctx.restore();
       return;
@@ -891,7 +922,10 @@ export class Cube3DPlayer5 {
       for (let i = 0; i < items.length; i++) {
         drawCubiePlastic5(ctx, items[i].cubie, axis, angle, cam, lightDir, cx, cy, focal);
       }
-      drawSlabStickersSeamless5(ctx, group, axis, angle, this.currentBonds, cam, lightDir, cx, cy, focal);
+      drawSlabStickersSeamless5(ctx, group, axis, angle, this.currentBonds, cam, lightDir, cx, cy, focal, {
+        dimUntouched: this.dimUntouched,
+        highlightHomeKeys: this.highlightHomeKeys,
+      });
     };
 
     const minD = Math.min(...dots);

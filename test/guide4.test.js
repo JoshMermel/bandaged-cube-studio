@@ -375,6 +375,21 @@ test('4x4x4 usability audit regressions: conjugate power factoring, center ranki
     `Expected 2U and 2F in 4x4 center setupMoves, got: ${bCenters.setupMoves}`,
   );
   assert.ok(bCenters.commutatorTip, 'Expected commutatorTip on 4x4 slice-commutator centers stage');
+
+  // 8. Round 2 asymmetric 4x4 (DBL + 3 monochrome center bars): setupMoves cover Ldf & prefer quarter turns
+  const r2Cube = 0x400200400000013000000013013n;
+  const r2Guide = buildGuideData4(r2Cube, { depth: 'deep' });
+  const r2Stages = curateStages4(r2Guide, r2Guide.defaultStageOrder);
+  const r2Centers = r2Stages.find((s) => s.stageKey === 'centers');
+  assert.ok(r2Centers);
+  assert.ok(
+    r2Centers.setupMoves.includes("U 2R U'"),
+    `Expected quarter-turn setup U 2R U' in 4x4 centers setupMoves, got: ${r2Centers.setupMoves}`,
+  );
+  assert.ok(
+    r2Centers.setupMoveDetails.some((d) => d.fullEffect.includes('Ldf')),
+    `Expected Ldf to be covered by 4x4 centers setupMoveDetails: ${JSON.stringify(r2Centers.setupMoveDetails)}`,
+  );
 });
 
 test('Expert solver feedback regressions: Burr 4 labels, AI 4x4 free Stage-1 re-grip, Bricks 4x4 wing flip & same-face centers', () => {

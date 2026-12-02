@@ -631,4 +631,38 @@ test('Adversarial 5x5x5 regressions: auto-solved stages, monochrome center bars,
     );
     assert.ok(sXCenters.commutatorTip, 'Expected commutatorTip on 5x5 xcenters stage');
   }
+
+  // 8. Round 2 asymmetric 5x5 (3x2x2 DBL-F + 2x1x1 UFR):
+  //    [loop, freeTurn] corner 3-cycle, M/E setup moves, annotated setupMoveDetails, and non-pure wing commutatorTip
+  {
+    const r2Cube = 0x23000000278000000000270023n;
+    const r2Data = buildGuideData5(r2Cube, { depth: 'deep' });
+    const r2Stages = curateStages5(r2Data, r2Data.defaultStageOrder);
+    const sCorners = r2Stages.find((s) => s.stageKey === 'corners');
+    const sMidges = r2Stages.find((s) => s.stageKey === 'midges');
+    const sWings = r2Stages.find((s) => s.stageKey === 'wings');
+    const sTCenters = r2Stages.find((s) => s.stageKey === 'tcenters');
+    assert.ok(sCorners && sMidges && sWings && sTCenters);
+
+    assert.ok(
+      sCorners.algorithms.some((a) => a.tag === '3-cycle' && a.rawMoves.length <= 10),
+      `Expected short [loop, freeTurn] corner 3-cycle on 5x5-R2A, got: ${sCorners.algorithms.map((a) => `${a.rawMoves.length}m ${a.exprText}`).join(', ')}`,
+    );
+    assert.ok(
+      sMidges.setupMoves.includes('M') && sMidges.setupMoves.includes('E'),
+      `Expected M and E in 5x5 midges setupMoves, got: ${sMidges.setupMoves}`,
+    );
+    assert.ok(
+      sTCenters.setupMoves.includes('M') && sTCenters.setupMoves.includes('E'),
+      `Expected M and E in 5x5 tcenters setupMoves, got: ${sTCenters.setupMoves}`,
+    );
+    assert.ok(
+      sWings.commutatorTip,
+      'Expected commutatorTip on 5x5 wings stage with non-pure slice commutator [2U, Rw\' U\' Rw]',
+    );
+    assert.ok(
+      sTCenters.setupMoveDetails.some((d) => d.isMulti && d.effect.length > 0),
+      'Expected annotated multi-move setup details on 5x5 tcenters',
+    );
+  }
 });

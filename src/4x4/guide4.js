@@ -2357,11 +2357,20 @@ export function curateStages4(guideData, stageOrder, options = {}) {
   // Attach human-friendly per-stage setup moves & commutator variation tips
   if (!skipGroupClosure) {
     const SLICE_COMM_RE_4 = /\[(?:2[UDFBRL][2']?,\s*[^,\]]+|[^,\]]+,\s*2[UDFBRL][2']?)\]/;
+    const formatSetupSummary = (cycles) => {
+      if (!cycles || cycles.length === 0) return { short: '', full: '' };
+      const fmtCyc = (c) => (c.length === 2 ? c.join('↔') : c.join('→'));
+      const full = cycles.map((c) => `(${fmtCyc(c)})`).join(' ');
+      const primary = cycles.find((c) => c.length >= 3) || cycles[0];
+      const short = fmtCyc(primary) + (cycles.length > 1 ? ', …' : '');
+      return { short, full };
+    };
     const seenEarlier = new Set();
     for (let sIdx = 0; sIdx < stages.length; sIdx++) {
       const stage = stages[sIdx];
       const sk = stage.stageKey;
       const setupMoves = [];
+      const setupMoveDetails = [];
       let commutatorTip = null;
       if (!stage.solvedAutomatically && !stage.isCoupled && stage.movableCount >= 3 && stage.algorithms.length > 0) {
         const isCenterStage = sk === 'centers' || stageMeta[sk]?.kind === 'center' || stageMeta[sk]?.isPureCenter;
@@ -2387,13 +2396,18 @@ export function curateStages4(guideData, stageOrder, options = {}) {
           for (const n of ge.inPlace) out.push(n);
           return out;
         };
+        // Seed `reached` ONLY from clean 3-cycle/swap movers so a messy multi-cycle
+        // doesn't mask a piece that needs a real setup move to reach the 3-cycles!
+        const cleanMovers = stage.algorithms.filter(
+          (a) => a.tag === '3-cycle' || a.tag === 'swap' || a.tag === '2+2 swap',
+        );
+        const seedAlgs = cleanMovers.length > 0 ? cleanMovers : stage.algorithms;
         const reached = new Set();
-        for (const a of stage.algorithms) {
+        for (const a of seedAlgs) {
           for (const n of namesOf(a.groupEffects[sk])) reached.add(n);
         }
 
         // Tier 1: ALL distinct 1-move shape-preserving setups directly from easySetupMoves
-        // (not from symmetry-deduplicated candidates, so both 2U and 2F appear!)
         const used1Base = new Set();
         const oneMoveCycles = [];
         const easyList = guideData.easySetupMoves || [];
@@ -2416,8 +2430,13 @@ export function curateStages4(guideData, stageOrder, options = {}) {
             }
           }
           if (touchesEarlierCenter) continue;
-          if (setupMoves.length < 4) setupMoves.push(disp);
-          oneMoveCycles.push(g1.cycles.map((ch) => ch.map((p) => p.name)));
+          const cycs = g1.cycles.map((ch) => ch.map((p) => p.name));
+          if (setupMoves.length < 4) {
+            setupMoves.push(disp);
+            const sum = formatSetupSummary(cycs);
+            setupMoveDetails.push({ move: disp, effect: sum.short, fullEffect: sum.full, isMulti: false });
+          }
+          oneMoveCycles.push(cycs);
         }
         const propagateEasy = () => {
           let changed = true;
@@ -2439,7 +2458,7 @@ export function curateStages4(guideData, stageOrder, options = {}) {
         };
         propagateEasy();
 
-        // Tier 2: shortest 2..5 move bridging setups (strongly prefer 2-3 move triggers!)
+        // Tier 2: shortest 2..5 move bridging setups (strongly prefer 2-3 move quarter-turn triggers!)
         const shortPool = candidates
           .filter((c) => c.rawMoves.length >= 2 && c.rawMoves.length <= 5 && safeSetup(c))
           .sort((a, b) => a.rawMoves.length - b.rawMoves.length || a.cost - b.cost);
@@ -2452,7 +2471,9 @@ export function curateStages4(guideData, stageOrder, options = {}) {
             if (usedSetupStr.has(s)) continue;
             let hitsReached = false;
             let newCount = 0;
+            let hasOrder3Plus = false;
             for (const cyc of c.groupEffects[sk].cycles) {
+              if (cyc.length >= 3) hasOrder3Plus = true;
               let cycHasReached = false;
               let cycNew = 0;
               for (const n of cyc) {
@@ -2465,7 +2486,11 @@ export function curateStages4(guideData, stageOrder, options = {}) {
               }
             }
             if (newCount === 0) continue;
-            const sc = (hitsReached ? 1000 : 0) - c.rawMoves.length * 30 + Math.min(newCount, 6) * 3;
+            const sc =
+              (hitsReached ? 1000 : 0) -
+              c.rawMoves.length * 30 +
+              Math.min(newCount, 6) * 3 +
+              (hasOrder3Plus ? 8 : 0);
             if (sc > bestScore) {
               bestScore = sc;
               best = c;
@@ -2475,16 +2500,19 @@ export function curateStages4(guideData, stageOrder, options = {}) {
           const s = best.rawMoves.join(' ');
           usedSetupStr.add(s);
           setupMoves.push(s);
+          const sum = formatSetupSummary(best.groupEffects[sk].cycles);
+          setupMoveDetails.push({ move: s, effect: sum.short, fullEffect: sum.full, isMulti: true });
           for (const n of namesOf(best.groupEffects[sk])) reached.add(n);
           propagateEasy();
         }
 
-        if (stage.algorithms.some((a) => a.isPure && SLICE_COMM_RE_4.test(a.exprText))) {
+        if (stage.algorithms.some((a) => a.tag !== 'coupled' && SLICE_COMM_RE_4.test(a.exprText))) {
           commutatorTip =
             'On [A, B] slice commutators, changing the single-slice turn (e.g. 2U ↔ 2U\' ↔ 2U2) cycles other pieces in the same slice ring.';
         }
       }
       stage.setupMoves = setupMoves;
+      stage.setupMoveDetails = setupMoveDetails;
       stage.commutatorTip = commutatorTip;
       seenEarlier.add(sk);
     }
@@ -3044,6 +3072,43 @@ export function buildGuideData4(inputCube, options = {}) {
   for (let i = 0; i < basePool.length; i++) {
     const b = basePool[i];
     considerWithPowers(b.expr, b.state, 48, false);
+  }
+
+  // 2a-park. Intermediate-shape commutators [shortLoop, freeTurn] where `freeTurn`
+  // temporarily parks a bandaged block off `shortLoop`'s turns (e.g. [F' R' F, U2]!).
+  {
+    const mods = ['', "'", '2'];
+    const parkingTurns = [];
+    for (let ci = 0; ci < CUTS_4.length; ci++) {
+      const cut = CUTS_4[ci];
+      if (!canDoTurn4(cube, cut)) continue;
+      for (let mi = 0; mi < 3; mi++) {
+        const mv = cut + mods[mi];
+        const ns = doTurn4(cube, mv);
+        if (ns !== cube) {
+          const st = getCompactStateAfterMoves4([mv]);
+          parkingTurns.push({
+            mv,
+            nextShape: ns,
+            expr: makeBaseExpr4([mv]),
+            state: st,
+            invState: invertCompact4(st),
+          });
+        }
+      }
+    }
+    if (parkingTurns.length > 0) {
+      const shortBases = basePool.filter((b) => b.moves.length <= 5).slice(0, 24);
+      for (let i = 0; i < shortBases.length; i++) {
+        const a = shortBases[i];
+        for (let j = 0; j < parkingTurns.length; j++) {
+          const t = parkingTurns[j];
+          if (!isLegalShapePreserving4(t.nextShape, a.moves)) continue;
+          commutatorCompactInto4(a.state, t.state, a.invState, t.invState, scratchState.perm, scratchState.rot);
+          considerWithPowers(makeCommExpr4(a.expr, t.expr, false), scratchState, 16, true);
+        }
+      }
+    }
   }
 
   if (onProgress) {

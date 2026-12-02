@@ -567,6 +567,9 @@ export function attachDraggableCube3D4(
   render();
   return {
     render,
+    getCamera() {
+      return { yaw, pitch };
+    },
     setShowFaceLabels(show) {
       labelsVisible = Boolean(show);
       render();
@@ -614,13 +617,32 @@ function drawCubiePlastic4(ctx, cubie, animAxis, animAngle, cam, lightDir, cx, c
   }
 }
 
-function drawSlabStickersSeamless4(ctx, group, animAxis, animAngle, bonds, cam, lightDir, cx, cy, focal) {
+function drawSlabStickersSeamless4(
+  ctx,
+  group,
+  animAxis,
+  animAngle,
+  bonds,
+  cam,
+  lightDir,
+  cx,
+  cy,
+  focal,
+  { dimUntouched = false, highlightHomeKeys = null } = {},
+) {
   const xform = (pt) => (animAxis ? rotateAroundAxis(pt, animAxis, animAngle) : pt);
   const byPos = new Map();
   for (let i = 0; i < group.length; i++) {
     const c = group[i];
     byPos.set(`${c.pos[0]},${c.pos[1]},${c.pos[2]}`, c);
   }
+  const baseRgbFor = (c, code) => {
+    if (!dimUntouched) return FACE_COLORS[code];
+    const muted = highlightHomeKeys
+      ? !highlightHomeKeys.has(`${c.home[0]},${c.home[1]},${c.home[2]}`)
+      : isCubieSolved4(c);
+    return muted ? MUTED_COLOR : FACE_COLORS[code];
+  };
 
   const STICKER = 0.415;
   const LIFT = 0.504;
@@ -653,7 +675,7 @@ function drawSlabStickersSeamless4(ctx, group, animAxis, animAngle, bonds, cam, 
       const c = group[i];
       const code = c.stickers[dir];
       if (!code) continue;
-      const fill = shadeRgb(FACE_COLORS[code], shade);
+      const fill = shadeRgb(baseRgbFor(c, code), shade);
       drawQuad(ctx, rectOnCubie(c.pos, -STICKER, STICKER, -STICKER, STICKER), fill, cam, cx, cy, focal);
     }
 
@@ -664,7 +686,7 @@ function drawSlabStickersSeamless4(ctx, group, animAxis, animAngle, bonds, cam, 
       const c = group[i];
       const code = c.stickers[dir];
       if (!code) continue;
-      const fill = shadeRgb(FACE_COLORS[code], shade);
+      const fill = shadeRgb(baseRgbFor(c, code), shade);
 
       const pU = add3(c.pos, u2);
       const cU = byPos.get(`${pU[0]},${pU[1]},${pU[2]}`);
@@ -701,8 +723,10 @@ export class Cube3DPlayer4 {
     this.ctx = canvas.getContext('2d');
     this.onStepChange = options.onStepChange || null;
 
-    this.yaw = DEFAULT_YAW;
-    this.pitch = DEFAULT_PITCH;
+    this.yaw = options.yaw ?? DEFAULT_YAW;
+    this.pitch = options.pitch ?? DEFAULT_PITCH;
+    this.dimUntouched = Boolean(options.dimUntouched);
+    this.highlightHomeKeys = options.highlightHomeKeys || null;
 
     this.baseBonds = 0n;
     this.currentBonds = 0n;
@@ -774,6 +798,11 @@ export class Cube3DPlayer4 {
   resetCamera() {
     this.yaw = DEFAULT_YAW;
     this.pitch = DEFAULT_PITCH;
+    this.render();
+  }
+
+  setHighlight(highlightHomeKeys) {
+    this.highlightHomeKeys = highlightHomeKeys || null;
     this.render();
   }
 
@@ -956,6 +985,8 @@ export class Cube3DPlayer4 {
         cx,
         cy,
         focal,
+        dimUntouched: this.dimUntouched,
+        highlightHomeKeys: this.highlightHomeKeys,
         showFaceLabels: this.showFaceLabels,
       });
       ctx.restore();
@@ -987,7 +1018,10 @@ export class Cube3DPlayer4 {
       for (let i = 0; i < items.length; i++) {
         drawCubiePlastic4(ctx, items[i].cubie, axis, angle, cam, lightDir, cx, cy, focal);
       }
-      drawSlabStickersSeamless4(ctx, group, axis, angle, this.currentBonds, cam, lightDir, cx, cy, focal);
+      drawSlabStickersSeamless4(ctx, group, axis, angle, this.currentBonds, cam, lightDir, cx, cy, focal, {
+        dimUntouched: this.dimUntouched,
+        highlightHomeKeys: this.highlightHomeKeys,
+      });
     };
 
     // Partition into up to 3 slabs along animAxis: back (< minD), moving (in dots), front (> maxD)
