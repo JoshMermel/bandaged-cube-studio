@@ -73,7 +73,7 @@
       </div>
     </section>
 
-    <!-- Two Numbered Tabs -->
+    <!-- Three Numbered Tabs -->
     <nav class="tab-bar" role="tablist" aria-label="Solving steps">
       <button
         id="tab-restore"
@@ -94,6 +94,16 @@
         aria-controls="panel-guide"
       >
         2. Solving Guide
+      </button>
+      <button
+        id="tab-finder"
+        class="tab-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-finder"
+      >
+        3. Alg Finder
       </button>
     </nav>
 
@@ -202,6 +212,105 @@
         </div>
 
         <div id="guide-stages" class="stages-container"></div>
+      </section>
+
+      <!-- Tab 3: Alg Finder (Targeted Cycle / Swap / Flip / Twist Hunter) -->
+      <section
+        id="panel-finder"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-finder"
+        hidden
+      >
+        <div class="finder-grid">
+          <div class="panel finder-builder-panel">
+            <div class="panel-header">
+              <h3 class="panel-title">Target Case</h3>
+              <span id="finder-catalog-meta" class="mono-meta"></span>
+            </div>
+
+            <div id="finder-empty-notice" class="mono-meta" hidden></div>
+
+            <div id="finder-form" class="finder-form">
+              <div class="finder-field">
+                <span class="finder-label">Pattern</span>
+                <div id="finder-op-group" class="finder-op-group" role="group" aria-label="Algorithm pattern">
+                  <button type="button" class="finder-op-btn is-active" data-op="3-cycle" aria-pressed="true">3-cycle</button>
+                  <button type="button" class="finder-op-btn" data-op="2-swap" aria-pressed="false">2-swap</button>
+                  <button type="button" class="finder-op-btn" data-op="2+2-swap" aria-pressed="false">2+2 swap</button>
+                  <button type="button" class="finder-op-btn" data-op="2-flip" aria-pressed="false">2-flip</button>
+                  <button type="button" class="finder-op-btn" data-op="2-twist" aria-pressed="false">2-twist</button>
+                </div>
+              </div>
+
+              <div class="finder-field">
+                <div class="finder-row-head">
+                  <label id="finder-stage1-label" class="finder-label" for="finder-stage1">Piece type</label>
+                  <button id="finder-reverse-btn" class="btn-link" type="button" title="Reverse cycle direction (A → C → B)">
+                    ⇄ reverse
+                  </button>
+                </div>
+                <select id="finder-stage1" class="flat-select finder-select"></select>
+                <div id="finder-pieces1-row" class="finder-pieces-row"></div>
+              </div>
+
+              <div id="finder-pair2-wrap" class="finder-field" hidden>
+                <label class="finder-label" for="finder-stage2">Second swap</label>
+                <select id="finder-stage2" class="flat-select finder-select"></select>
+                <div id="finder-pieces2-row" class="finder-pieces-row"></div>
+              </div>
+
+              <div id="finder-twist-wrap" class="finder-field" hidden>
+                <label class="finder-label" for="finder-twist-dir">Twist direction</label>
+                <select id="finder-twist-dir" class="flat-select finder-select">
+                  <option value="cw-ccw">First CW (↻), second CCW (↺)</option>
+                  <option value="ccw-cw">First CCW (↺), second CW (↻)</option>
+                  <option value="either">Either direction</option>
+                </select>
+              </div>
+
+              <div id="finder-ori-wrap" class="finder-field">
+                <label class="finder-check-label">
+                  <input id="finder-ignore-ori" type="checkbox" checked>
+                  <span>Ignore orientation of target pieces (finds shorter algs)</span>
+                </label>
+              </div>
+
+              <div class="finder-field">
+                <div class="finder-row-head">
+                  <span class="finder-label">Preserve other stages</span>
+                  <span class="finder-hint">Uncheck unsolved stages for shorter algs</span>
+                </div>
+                <div id="finder-preserve-list" class="finder-preserve-list"></div>
+              </div>
+
+              <div class="finder-preview-box">
+                <div id="finder-target-3d" class="finder-target-3d"></div>
+                <div class="finder-preview-caption">
+                  <div id="finder-target-summary" class="finder-target-summary"></div>
+                  <span class="mono-meta">highlighted pieces = selected target</span>
+                </div>
+              </div>
+
+              <div class="finder-submit-row">
+                <button id="finder-search-btn" class="btn-ink" type="button">Find Algorithms</button>
+                <button id="finder-cancel-btn" class="btn-flat" type="button" hidden>Cancel</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel finder-results-panel">
+            <div class="panel-header">
+              <h3 class="panel-title">Found Algorithms</h3>
+              <span id="finder-status" class="mono-meta" aria-live="polite">
+                Pick a target case and click Find Algorithms.
+              </span>
+            </div>
+
+            <div id="finder-diag" class="finder-diag" hidden></div>
+            <ul id="finder-results" class="guide-alg-list"></ul>
+          </div>
+        </div>
       </section>
     </main>
 

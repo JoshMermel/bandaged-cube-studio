@@ -8,6 +8,7 @@ import { buildGuideData4 } from './4x4/guide4.js';
 import { findShortestPath4 } from './4x4/solver4.js';
 import { buildGuideData5 } from './5x5/guide5.js';
 import { findShortestPath5 } from './5x5/solver5.js';
+import { findTargetAlgorithms } from './alg-finder.js';
 
 self.onmessage = (event) => {
   const { id, type, payload } = event.data;
@@ -70,6 +71,22 @@ self.onmessage = (event) => {
               depth: payload.depth || 'deep',
               onProgress,
             });
+      self.postMessage({ id, type: 'result', result });
+    } else if (type === 'find_alg') {
+      const cube = BigInt(payload.cube);
+      const onProgress = (progress) => {
+        self.postMessage({ id, type: 'progress', progress });
+      };
+      const result = findTargetAlgorithms(
+        puzzle,
+        cube,
+        payload.guideData,
+        payload.targetSpec,
+        {
+          onProgress,
+          maxResults: payload.maxResults || 6,
+        },
+      );
       self.postMessage({ id, type: 'result', result });
     } else {
       self.postMessage({ id, type: 'error', error: `Unknown request type: ${type}` });

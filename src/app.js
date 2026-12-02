@@ -3,6 +3,7 @@
 //   1. Restore Shape (cubeshape shortest-path solver + 3D step player)
 //   2. Solving Guide (auto-synthesized, stage-ordered structured sequences)
 
+import { buildFinderCatalog } from './alg-finder.js';
 import {
   doTurn,
   expandSlicesToOuterMoves,
@@ -593,9 +594,12 @@ function readUrlState() {
   const P = PUZZLES[puzzleId];
   const solved = P.parseCubeHex(params.get('s') || '') ?? 0n;
   const scrambled = P.parseCubeHex(params.get('c') || '') ?? null;
+  const rawTab = params.get('tab');
+  const tab =
+    rawTab === 'restore' ? 'restore' : rawTab === 'finder' ? 'finder' : 'guide';
   return {
     puzzleId,
-    tab: params.get('tab') === 'restore' ? 'restore' : 'guide',
+    tab,
     solved,
     scrambled,
   };
@@ -878,11 +882,13 @@ document.addEventListener('DOMContentLoaded', () => {
   const guideUiState = {
     shownExtraByStage: new Map(),
     cardStateByKey: new Map(),
+    activeSetupByStage: new Map(),
   };
 
   function resetGuideUiState() {
     guideUiState.shownExtraByStage.clear();
     guideUiState.cardStateByKey.clear();
+    guideUiState.activeSetupByStage.clear();
   }
 
   function getCachedGuide(puzzleId, cube) {
@@ -953,8 +959,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     guideStagesEl.replaceChildren();
 
-    if (activeTab !== 'guide') {
+    if (activeTab === 'restore') {
       guideStatusEl.textContent = 'Puzzle updated — switch to Solving Guide to generate.';
+      if (typeof syncFinderCatalog === 'function') syncFinderCatalog();
       return;
     }
 
@@ -965,12 +972,14 @@ document.addEventListener('DOMContentLoaded', () => {
       guidePuzzleBuiltFor = activePuzzleId;
       stageOrder = cached.defaultStageOrder ? cached.defaultStageOrder.slice() : [];
       renderGuide();
+      if (typeof syncFinderCatalog === 'function') syncFinderCatalog();
       return;
     }
 
     guideCubeBuildingFor = solvedCube;
     guidePuzzleBuildingFor = activePuzzleId;
     guideStatusEl.textContent = 'Analyzing puzzle…';
+    if (typeof syncFinderCatalog === 'function') syncFinderCatalog();
     guideTimer = setTimeout(() => runGuideBuild(), 180);
   }
 
@@ -990,6 +999,7 @@ document.addEventListener('DOMContentLoaded', () => {
       guidePuzzleBuiltFor = puzzleAtStart;
       stageOrder = cached.defaultStageOrder ? cached.defaultStageOrder.slice() : [];
       renderGuide();
+      if (typeof syncFinderCatalog === 'function') syncFinderCatalog();
       return;
     }
 
@@ -1000,6 +1010,7 @@ document.addEventListener('DOMContentLoaded', () => {
     guideRefining = false;
     guideRefineDetail = '';
     guideStatusEl.textContent = 'Analyzing puzzle…';
+    if (typeof syncFinderCatalog === 'function') syncFinderCatalog();
 
     try {
       const data = await guideRunner.run(
@@ -1009,6 +1020,9 @@ document.addEventListener('DOMContentLoaded', () => {
           if (puzzleAtStart !== activePuzzleId || cube !== solvedCube) return;
           if (!guideRefining) {
             guideStatusEl.textContent = detail;
+            if (activeTab === 'finder' && !guideData) {
+              finderStatusEl.textContent = detail;
+            }
           } else if (detail) {
             guideRefineDetail = detail.replace(/\.+$/, '').replace(/…$/, '');
             if (guideStatusEl.dataset.baseStatus) {
@@ -1025,6 +1039,7 @@ document.addEventListener('DOMContentLoaded', () => {
           guideRefining = true;
           guideRefineDetail = '';
           renderGuide();
+          if (typeof syncFinderCatalog === 'function') syncFinderCatalog();
         },
       );
 
@@ -1049,6 +1064,7 @@ document.addEventListener('DOMContentLoaded', () => {
             : [];
 
       renderGuide();
+      if (typeof syncFinderCatalog === 'function') syncFinderCatalog();
     } catch (err) {
       if (err.name === 'AbortError') return;
       guideCancelBtn.hidden = true;
@@ -1058,6 +1074,7 @@ document.addEventListener('DOMContentLoaded', () => {
       guideRefineDetail = '';
       guideStagesEl.style.minHeight = '';
       guideStatusEl.textContent = `Error: ${err.message}`;
+      if (typeof syncFinderCatalog === 'function') syncFinderCatalog();
     }
   }
 
@@ -1207,21 +1224,128 @@ document.addEventListener('DOMContentLoaded', () => {
         stage.setupMoveDetails && stage.setupMoveDetails.length > 0
           ? stage.setupMoveDetails
           : (stage.setupMoves || []).map((m) => ({ move: m, effect: '', fullEffect: '', isMulti: false }));
+
+      const stageMetaObjForSetup = guideData.stageMeta[stage.stageKey];
+      const stageCubieKeys = stageMetaObjForSetup?.pieceCubieKeysByName || null;
+      const pieceNameByHomeKey = new Map();
+      if (stageCubieKeys) {
+        for (const [pName, keys] of Object.entries(stageCubieKeys)) {
+          for (let ki = 0; ki < keys.length; ki++) {
+            pieceNameByHomeKey.set(keys[ki], pName);
+          }
+        }
+      }
+
+      const stageCardSyncFns = new Set();
+      let activeSetupCache = null;
+
+      const buildSetupNameMap = (invMoves) => {
+        if (pieceNameByHomeKey.size === 0) return null;
+        const stInv = P.getStateAfterMoves(P.preparePlayerMoves(invMoves), 1);
+        const map = {};
+        for (let ci = 0; ci < stInv.cubies.length; ci++) {
+          const c = stInv.cubies[ci];
+          const hk = `${c.home[0]},${c.home[1]},${c.home[2]}`;
+          const srcName = pieceNameByHomeKey.get(hk);
+          if (!srcName) continue;
+          const pk = `${c.pos[0]},${c.pos[1]},${c.pos[2]}`;
+          const dstName = pieceNameByHomeKey.get(pk);
+          if (dstName) map[srcName] = dstName;
+        }
+        return map;
+      };
+
+      const computeActiveStageSetup = () => {
+        const saved = guideUiState.activeSetupByStage.get(stage.stageKey);
+        if (!saved || !saved.baseStr) return null;
+        const rawBase = saved.baseStr.split(/\s+/).filter(Boolean);
+        if (rawBase.length === 0) return null;
+        const moves = saved.inverted ? P.invertSequence(rawBase) : rawBase;
+        const invMoves = P.invertSequence(moves);
+        const label = moves.join(' ');
+        const isSelfInv = rawBase.join(' ') === P.invertSequence(rawBase).join(' ');
+        return {
+          baseStr: saved.baseStr,
+          inverted: Boolean(saved.inverted),
+          isSelfInv,
+          moves,
+          invMoves,
+          label,
+          nameMap: buildSetupNameMap(invMoves),
+        };
+      };
+
+      // Validate saved setup still belongs to this stage's available pills
+      const savedSetupInit = guideUiState.activeSetupByStage.get(stage.stageKey);
+      if (savedSetupInit && !setupDetails.some((it) => it.move === savedSetupInit.baseStr)) {
+        guideUiState.activeSetupByStage.delete(stage.stageKey);
+      }
+      activeSetupCache = computeActiveStageSetup();
+      const getActiveStageSetup = () => activeSetupCache;
+
       if (setupDetails.length > 0 || stage.commutatorTip) {
         const tipP = document.createElement('p');
         tipP.className = 'stage-tip';
         if (setupDetails.length > 0) {
           const lbl = document.createElement('span');
-          lbl.textContent = 'Useful setup moves [S : alg]: ';
+          lbl.textContent = 'Useful setup moves [setup : alg]: ';
           lbl.title =
-            'Apply S, run a sequence, then undo S\'. Even if S temporarily moves earlier-stage pieces, S\' restores them cleanly whenever the sequence leaves earlier stages fixed.';
+            'Click a setup move to preview [setup : alg] on every sequence below (click again to clear). Even if the setup temporarily moves earlier-stage pieces, undoing it restores them cleanly whenever the sequence leaves earlier stages fixed.';
           tipP.appendChild(lbl);
+
+          const pillBtns = [];
+          let setupCtrlWrap = null;
+          let invertSetupBtn = null;
+
+          const refreshSetupUI = ({ notifyCards = true } = {}) => {
+            activeSetupCache = computeActiveStageSetup();
+            for (const { btn, item } of pillBtns) {
+              const isAct = Boolean(activeSetupCache && activeSetupCache.baseStr === item.move);
+              btn.classList.toggle('is-active', isAct);
+              btn.setAttribute('aria-pressed', String(isAct));
+              btn.textContent = isAct ? activeSetupCache.label : item.move;
+              const baseTitle = item.fullEffect ? `Moves ${item.fullEffect}. ` : '';
+              btn.title = isAct
+                ? `${baseTitle}Click to turn off [${activeSetupCache.label} : alg] preview`
+                : `${baseTitle}Click to preview [${item.move} : alg] on this stage`;
+            }
+            if (setupCtrlWrap) {
+              setupCtrlWrap.hidden = !activeSetupCache;
+            }
+            if (invertSetupBtn && activeSetupCache) {
+              invertSetupBtn.hidden = activeSetupCache.isSelfInv;
+              const flipped = P.invertSequence(activeSetupCache.moves).join(' ');
+              invertSetupBtn.textContent = `flip (${flipped})`;
+              invertSetupBtn.title = `Switch setup to ${flipped}`;
+            }
+            if (notifyCards) {
+              for (const syncFn of stageCardSyncFns) {
+                syncFn({ recenter: true });
+              }
+            }
+          };
+
           setupDetails.forEach((item, idx) => {
             if (idx > 0) tipP.appendChild(document.createTextNode(', '));
-            const code = document.createElement('code');
-            code.textContent = item.move;
-            if (item.fullEffect) code.title = `Moves ${item.fullEffect}`;
-            tipP.appendChild(code);
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'setup-pill';
+            btn.textContent = item.move;
+            btn.setAttribute('aria-pressed', 'false');
+            btn.addEventListener('click', () => {
+              const cur = guideUiState.activeSetupByStage.get(stage.stageKey);
+              if (cur && cur.baseStr === item.move) {
+                guideUiState.activeSetupByStage.delete(stage.stageKey);
+              } else {
+                guideUiState.activeSetupByStage.set(stage.stageKey, {
+                  baseStr: item.move,
+                  inverted: false,
+                });
+              }
+              refreshSetupUI({ notifyCards: true });
+            });
+            pillBtns.push({ btn, item });
+            tipP.appendChild(btn);
             if (item.isMulti && item.effect) {
               const effSpan = document.createElement('span');
               effSpan.className = 'setup-effect';
@@ -1229,6 +1353,38 @@ document.addEventListener('DOMContentLoaded', () => {
               tipP.appendChild(effSpan);
             }
           });
+
+          setupCtrlWrap = document.createElement('span');
+          setupCtrlWrap.className = 'setup-active-controls';
+          setupCtrlWrap.hidden = true;
+
+          invertSetupBtn = document.createElement('button');
+          invertSetupBtn.type = 'button';
+          invertSetupBtn.className = 'btn-link';
+          invertSetupBtn.addEventListener('click', () => {
+            const cur = guideUiState.activeSetupByStage.get(stage.stageKey);
+            if (!cur) return;
+            guideUiState.activeSetupByStage.set(stage.stageKey, {
+              baseStr: cur.baseStr,
+              inverted: !cur.inverted,
+            });
+            refreshSetupUI({ notifyCards: true });
+          });
+
+          const clearSetupBtn = document.createElement('button');
+          clearSetupBtn.type = 'button';
+          clearSetupBtn.className = 'btn-link';
+          clearSetupBtn.textContent = 'clear';
+          clearSetupBtn.title = 'Turn off setup conjugate preview';
+          clearSetupBtn.addEventListener('click', () => {
+            guideUiState.activeSetupByStage.delete(stage.stageKey);
+            refreshSetupUI({ notifyCards: true });
+          });
+
+          setupCtrlWrap.append(invertSetupBtn, clearSetupBtn);
+          tipP.appendChild(setupCtrlWrap);
+          refreshSetupUI({ notifyCards: false });
+
           if (stage.commutatorTip) tipP.appendChild(document.createTextNode(' · '));
         }
         if (stage.commutatorTip) {
@@ -1394,12 +1550,41 @@ document.addEventListener('DOMContentLoaded', () => {
           const getActiveMoves = () => {
             const baseMoves = isInverted ? getInvRawMoves() : alg.rawMoves;
             const sym = symVariants[symIdx].sym;
-            return sym.isIdentity ? baseMoves : P.applySymmetryToSequence(baseMoves, sym);
+            const coreMoves = sym.isIdentity
+              ? baseMoves
+              : P.applySymmetryToSequence(baseMoves, sym);
+            const activeSetup = getActiveStageSetup();
+            if (!activeSetup) return coreMoves;
+            return P.simplifySequence([
+              ...activeSetup.moves,
+              ...coreMoves,
+              ...activeSetup.invMoves,
+            ]);
           };
           const getActiveExpr = () => {
             const baseExpr = isInverted && alg.invExprText ? alg.invExprText : alg.exprText;
             const sym = symVariants[symIdx].sym;
-            return sym.isIdentity ? baseExpr : P.applySymmetryToExpr(baseExpr, sym);
+            const coreExpr = sym.isIdentity ? baseExpr : P.applySymmetryToExpr(baseExpr, sym);
+            const activeSetup = getActiveStageSetup();
+            if (!activeSetup) return coreExpr;
+            return `[${activeSetup.label} : ${coreExpr}]`;
+          };
+          const getCombinedNameMap = (variant) => {
+            const activeSetup = getActiveStageSetup();
+            if (!activeSetup || !activeSetup.nameMap) return variant.nameMap;
+            if (!variant.nameMap) return activeSetup.nameMap;
+            const composed = {};
+            for (const orig of Object.keys(activeSetup.nameMap)) {
+              const afterSym = variant.nameMap[orig] || orig;
+              composed[orig] = activeSetup.nameMap[afterSym] || afterSym;
+            }
+            for (const orig of Object.keys(variant.nameMap)) {
+              if (!(orig in composed)) {
+                const afterSym = variant.nameMap[orig];
+                composed[orig] = activeSetup.nameMap[afterSym] || afterSym;
+              }
+            }
+            return composed;
           };
 
           const lenSpan = document.createElement('span');
@@ -1487,7 +1672,7 @@ document.addEventListener('DOMContentLoaded', () => {
             animPlayer = P.createPlayer(animCanvas, {
               showFaceLabels: true,
               dimUntouched: true,
-              highlightHomeKeys: buildHighlightKeys(variant.nameMap, activeGe),
+              highlightHomeKeys: buildHighlightKeys(getCombinedNameMap(variant), activeGe),
               yaw: cam.yaw,
               pitch: cam.pitch,
               onStepChange: ({ stepIndex, totalSteps, playing }) => {
@@ -1526,32 +1711,24 @@ document.addEventListener('DOMContentLoaded', () => {
           actionsRow.appendChild(animateBtn);
           li._cleanup = stopInlineAnim;
 
-          let expandBtn = null;
-          let rawBox = null;
           const rawStrInit = alg.rawMoves.join(' ');
-          const hasStructuredInv =
-            Boolean(alg.invExprText) &&
-            (alg.invExprText.includes('[') || alg.invExprText.includes('('));
-          if (alg.exprText !== rawStrInit || hasStructuredInv) {
-            expandBtn = document.createElement('button');
-            expandBtn.type = 'button';
-            expandBtn.className = 'btn-link';
-            const initExpanded = Boolean(savedCard?.expandedRaw) && alg.exprText !== rawStrInit;
-            expandBtn.textContent = initExpanded ? 'hide moves' : 'expand moves';
-            expandBtn.hidden = alg.exprText === rawStrInit;
-            expandBtn.addEventListener('click', () => {
-              if (!rawBox) return;
-              rawBox.hidden = !rawBox.hidden;
-              expandBtn.textContent = rawBox.hidden ? 'expand moves' : 'hide moves';
-              persistCardState();
-            });
-            actionsRow.appendChild(expandBtn);
+          const expandBtn = document.createElement('button');
+          expandBtn.type = 'button';
+          expandBtn.className = 'btn-link';
+          const initExpanded = Boolean(savedCard?.expandedRaw) && alg.exprText !== rawStrInit;
+          expandBtn.textContent = initExpanded ? 'hide moves' : 'expand moves';
+          expandBtn.hidden = alg.exprText === rawStrInit;
+          expandBtn.addEventListener('click', () => {
+            rawBox.hidden = !rawBox.hidden;
+            expandBtn.textContent = rawBox.hidden ? 'expand moves' : 'hide moves';
+            persistCardState();
+          });
+          actionsRow.appendChild(expandBtn);
 
-            rawBox = document.createElement('div');
-            rawBox.className = 'alg-raw-box';
-            rawBox.hidden = !initExpanded;
-            rawBox.textContent = rawStrInit;
-          }
+          const rawBox = document.createElement('div');
+          rawBox.className = 'alg-raw-box';
+          rawBox.hidden = !initExpanded;
+          rawBox.textContent = rawStrInit;
 
           let twz = null;
           let invertBtn = null;
@@ -1577,6 +1754,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
           const syncCardView = ({ recenter = false } = {}) => {
             const variant = symVariants[symIdx];
+            const combinedNameMap = getCombinedNameMap(variant);
             const activeMoves = getActiveMoves();
             const activeRawStr = activeMoves.join(' ');
             const rawExpr = getActiveExpr();
@@ -1588,30 +1766,29 @@ document.addEventListener('DOMContentLoaded', () => {
             headline.textContent =
               activeGe && stageMetaObj
                 ? P.formatStageHeadline(activeGe, stageMetaObj, headlineInv, {
-                    nameMap: variant.nameMap,
+                    nameMap: combinedNameMap,
                     mirrorTwists: variant.sym.isMirror,
                   })
                 : isInverted
                   ? alg.invHeadline || alg.headline
                   : alg.headline;
             lenSpan.textContent = formatLenText(activeMoves.length);
-            if (rawBox) {
-              rawBox.textContent = activeRawStr;
-              const isFlat = activeExpr === activeRawStr;
-              if (expandBtn) expandBtn.hidden = isFlat;
-              if (isFlat) {
-                rawBox.hidden = true;
-                if (expandBtn) expandBtn.textContent = 'expand moves';
-              }
+            rawBox.textContent = activeRawStr;
+            const isFlat = activeExpr === activeRawStr;
+            expandBtn.hidden = isFlat;
+            if (isFlat) {
+              rawBox.hidden = true;
+              expandBtn.textContent = 'expand moves';
             }
             if (twz) twz.href = P.twizzleUrl(activeExpr);
+            const hlKeys = buildHighlightKeys(combinedNameMap, activeGe);
             preview3d.setState(P.getStateAfterMoves(activeMoves, 1), {
-              highlightHomeKeys: buildHighlightKeys(variant.nameMap, activeGe),
+              highlightHomeKeys: hlKeys,
               recenter,
             });
             if (animPlayer) {
               animMoves = P.preparePlayerMoves(activeMoves);
-              animPlayer.setHighlight?.(buildHighlightKeys(variant.nameMap, activeGe));
+              animPlayer.setHighlight?.(hlKeys);
               animPlayer.setBaseShape(cube);
               animPlayer.setAlgorithm(animMoves, { autoplay: false });
             }
@@ -1622,6 +1799,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 : 'Show the inverse sequence and reversed 3D effect';
             }
             if (symBtn) symBtn.textContent = formatSymBtnLabel();
+          };
+          stageCardSyncFns.add(syncCardView);
+          li._cleanup = () => {
+            stageCardSyncFns.delete(syncCardView);
+            stopInlineAnim();
           };
 
           if (!isStageSelfInverse && alg.invExprText) {
@@ -1683,7 +1865,7 @@ document.addEventListener('DOMContentLoaded', () => {
           colInfo.appendChild(actionsRow);
           if (rawBox) colInfo.appendChild(rawBox);
 
-          if (isInverted || symIdx !== 0) {
+          if (isInverted || symIdx !== 0 || getActiveStageSetup()) {
             syncCardView({ recenter: false });
           }
 
@@ -1769,6 +1951,730 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  // --- Tab 3: Alg Finder ---
+  const finderCatalogMetaEl = document.getElementById('finder-catalog-meta');
+  const finderEmptyNoticeEl = document.getElementById('finder-empty-notice');
+  const finderFormEl = document.getElementById('finder-form');
+  const finderOpGroupEl = document.getElementById('finder-op-group');
+  const finderStage1LabelEl = document.getElementById('finder-stage1-label');
+  const finderReverseBtn = document.getElementById('finder-reverse-btn');
+  const finderStage1El = document.getElementById('finder-stage1');
+  const finderPieces1RowEl = document.getElementById('finder-pieces1-row');
+  const finderPair2WrapEl = document.getElementById('finder-pair2-wrap');
+  const finderStage2El = document.getElementById('finder-stage2');
+  const finderPieces2RowEl = document.getElementById('finder-pieces2-row');
+  const finderTwistWrapEl = document.getElementById('finder-twist-wrap');
+  const finderTwistDirEl = document.getElementById('finder-twist-dir');
+  const finderOriWrapEl = document.getElementById('finder-ori-wrap');
+  const finderIgnoreOriEl = document.getElementById('finder-ignore-ori');
+  const finderPreserveListEl = document.getElementById('finder-preserve-list');
+  const finderTarget3dEl = document.getElementById('finder-target-3d');
+  const finderTargetSummaryEl = document.getElementById('finder-target-summary');
+  const finderSearchBtn = document.getElementById('finder-search-btn');
+  const finderCancelBtn = document.getElementById('finder-cancel-btn');
+  const finderStatusEl = document.getElementById('finder-status');
+  const finderDiagEl = document.getElementById('finder-diag');
+  const finderResultsEl = document.getElementById('finder-results');
+
+  const finderRunner = new WorkerRunner();
+  const activeFinderPlayers = new Set();
+  let finderCatalog = null;
+  let finderCatalogKey = '';
+  let finderOp = '3-cycle';
+  let finderStage1Key = '';
+  let finderStage2Key = '';
+  let finderPieces1 = [];
+  let finderPieces2 = [];
+  let finderUncheckedPreserve = new Set();
+
+  function destroyFinderPlayers() {
+    for (const p of activeFinderPlayers) p.destroy();
+    activeFinderPlayers.clear();
+  }
+
+  function clearFinderResults(statusText = 'Pick a target case and click Find Algorithms.') {
+    finderRunner.cancel();
+    finderCancelBtn.hidden = true;
+    finderSearchBtn.disabled = !finderCatalog || finderCatalog.status !== 'ready';
+    destroyFinderPlayers();
+    finderResultsEl.replaceChildren();
+    finderDiagEl.hidden = true;
+    finderDiagEl.classList.remove('is-impossible');
+    finderDiagEl.replaceChildren();
+    finderStatusEl.textContent = statusText;
+  }
+
+  function getFinderEligibleStages(op) {
+    if (!finderCatalog || !finderCatalog.stages) return [];
+    return finderCatalog.stages.filter((s) => {
+      if (op === '3-cycle') return s.maxOrbitSize >= 3;
+      if (op === '2-swap' || op === '2+2-swap') return s.maxOrbitSize >= 2;
+      if (op === '2-flip') return s.canFlip;
+      if (op === '2-twist') return s.canTwist;
+      return false;
+    });
+  }
+
+  function pickDefaultPieces(stage, count, exclude = new Set()) {
+    if (!stage || stage.pieces.length === 0) return [];
+    // Prefer pieces from the largest orbit so the default selection is always feasible!
+    const byOrbit = new Map();
+    for (const p of stage.pieces) {
+      if (exclude.has(p.name)) continue;
+      if (!byOrbit.has(p.orbitId)) byOrbit.set(p.orbitId, []);
+      byOrbit.get(p.orbitId).push(p);
+    }
+    const orbits = Array.from(byOrbit.values()).sort((a, b) => b.length - a.length);
+    const pool = orbits[0] || stage.pieces.filter((p) => !exclude.has(p.name));
+
+    // For centers, pick distinct face colors when possible so default isn't a same-color swap
+    if (stage.isCenterLike && pool.length >= count) {
+      const picked = [];
+      const usedFaces = new Set();
+      for (const p of pool) {
+        const f = p.name[0];
+        if (!usedFaces.has(f)) {
+          picked.push(p.name);
+          usedFaces.add(f);
+          if (picked.length === count) return picked;
+        }
+      }
+      for (const p of pool) {
+        if (!picked.includes(p.name)) {
+          picked.push(p.name);
+          if (picked.length === count) return picked;
+        }
+      }
+    }
+    return pool.slice(0, count).map((p) => p.name);
+  }
+
+  function buildFinderHighlightKeys(names, stageKeys) {
+    if (!guideData || !guideData.stageMeta) return null;
+    const keys = new Set();
+    for (const sk of stageKeys) {
+      const map = guideData.stageMeta[sk]?.pieceCubieKeysByName;
+      if (!map) continue;
+      for (const name of names) {
+        for (const k of map[name] || []) keys.add(k);
+      }
+    }
+    return keys.size > 0 ? keys : null;
+  }
+
+  function getFinderSummaryText() {
+    if (finderOp === '3-cycle' && finderPieces1.length === 3) {
+      return `${finderPieces1[0]} → ${finderPieces1[1]} → ${finderPieces1[2]}`;
+    }
+    if (finderOp === '2-swap' && finderPieces1.length === 2) {
+      return `${finderPieces1[0]} ↔ ${finderPieces1[1]}`;
+    }
+    if (finderOp === '2+2-swap' && finderPieces1.length === 2 && finderPieces2.length === 2) {
+      return `(${finderPieces1[0]} ↔ ${finderPieces1[1]}) (${finderPieces2[0]} ↔ ${finderPieces2[1]})`;
+    }
+    if (finderOp === '2-flip' && finderPieces1.length === 2) {
+      return `Flip ${finderPieces1[0]}⇄, ${finderPieces1[1]}⇄`;
+    }
+    if (finderOp === '2-twist' && finderPieces1.length === 2) {
+      const dir = finderTwistDirEl.value;
+      if (dir === 'cw-ccw') return `Twist ${finderPieces1[0]}↻, ${finderPieces1[1]}↺`;
+      if (dir === 'ccw-cw') return `Twist ${finderPieces1[0]}↺, ${finderPieces1[1]}↻`;
+      return `Twist ${finderPieces1[0]}, ${finderPieces1[1]} (either)`;
+    }
+    return '';
+  }
+
+  function renderFinderTargetPreview() {
+    finderTarget3dEl.replaceChildren();
+    finderTargetSummaryEl.textContent = getFinderSummaryText();
+    if (!finderCatalog || finderCatalog.status !== 'ready' || !guideData) return;
+
+    const cube = guideData.cubeHex ? BigInt(guideData.cubeHex) : solvedCube;
+    const names = finderOp === '2+2-swap' ? [...finderPieces1, ...finderPieces2] : finderPieces1;
+    const sks = finderOp === '2+2-swap' ? [finderStage1Key, finderStage2Key] : [finderStage1Key];
+    const hlKeys = buildFinderHighlightKeys(names, sks);
+
+    const canvas = document.createElement('canvas');
+    const isBig = activePuzzleId !== '3x3';
+    P.attachDraggable3D(canvas, P.createSolvedState(), cube, {
+      width: isBig ? 142 : 118,
+      height: isBig ? 122 : 102,
+      dimUntouched: true,
+      highlightHomeKeys: hlKeys,
+    });
+    finderTarget3dEl.appendChild(canvas);
+  }
+
+  function renderFinderPreserveCheckboxes() {
+    finderPreserveListEl.replaceChildren();
+    if (!finderCatalog || !finderCatalog.stages) return;
+
+    const targetKeys = new Set([finderStage1Key]);
+    if (finderOp === '2+2-swap' && finderStage2Key) targetKeys.add(finderStage2Key);
+
+    for (const st of finderCatalog.stages) {
+      const isTarget = targetKeys.has(st.stageKey);
+      const lbl = document.createElement('label');
+      lbl.className = `finder-check-label${isTarget ? ' is-locked' : ''}`;
+      if (isTarget) {
+        lbl.title = 'Non-target pieces in the selected stage always stay fixed';
+      }
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.value = st.stageKey;
+      cb.checked = isTarget ? true : !finderUncheckedPreserve.has(st.stageKey);
+      cb.disabled = isTarget;
+      cb.addEventListener('change', () => {
+        if (cb.checked) finderUncheckedPreserve.delete(st.stageKey);
+        else finderUncheckedPreserve.add(st.stageKey);
+      });
+      const text = document.createElement('span');
+      text.textContent = st.label;
+      lbl.append(cb, text);
+      finderPreserveListEl.appendChild(lbl);
+    }
+  }
+
+  function renderPieceDropdownRow(container, stage, selectedNames, separator, onPick) {
+    container.replaceChildren();
+    if (!stage) return;
+    selectedNames.forEach((curName, idx) => {
+      if (idx > 0 && separator) {
+        const sep = document.createElement('span');
+        sep.className = 'finder-arrow';
+        sep.textContent = separator;
+        container.appendChild(sep);
+      }
+      const sel = document.createElement('select');
+      sel.className = 'flat-select';
+      sel.setAttribute('aria-label', `Piece ${idx + 1}`);
+      for (const p of stage.pieces) {
+        const opt = document.createElement('option');
+        opt.value = p.name;
+        opt.textContent = p.name;
+        if (p.name === curName) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener('change', () => {
+        onPick(idx, sel.value);
+      });
+      container.appendChild(sel);
+    });
+  }
+
+  function renderFinderControls() {
+    if (!finderCatalog || finderCatalog.status !== 'ready') return;
+
+    const supported = new Set(finderCatalog.supportedOps);
+    if (!supported.has(finderOp)) {
+      finderOp = finderCatalog.supportedOps[0] || '3-cycle';
+    }
+
+    finderOpGroupEl.querySelectorAll('.finder-op-btn').forEach((btn) => {
+      const op = btn.dataset.op;
+      const isSupported = supported.has(op);
+      btn.disabled = !isSupported;
+      const active = op === finderOp;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+
+    const eligible = getFinderEligibleStages(finderOp);
+    if (eligible.length === 0) {
+      finderFormEl.hidden = true;
+      finderEmptyNoticeEl.hidden = false;
+      finderEmptyNoticeEl.textContent = 'No movable piece groups support this pattern on this puzzle.';
+      return;
+    }
+
+    finderFormEl.hidden = false;
+    finderEmptyNoticeEl.hidden = true;
+
+    if (!eligible.some((s) => s.stageKey === finderStage1Key)) {
+      finderStage1Key = eligible[0].stageKey;
+    }
+    const stage1 = eligible.find((s) => s.stageKey === finderStage1Key) || eligible[0];
+
+    finderStage1El.replaceChildren();
+    for (const s of eligible) {
+      const opt = document.createElement('option');
+      opt.value = s.stageKey;
+      opt.textContent = `${s.label} (${s.pieces.length})`;
+      if (s.stageKey === stage1.stageKey) opt.selected = true;
+      finderStage1El.appendChild(opt);
+    }
+
+    const need1 = finderOp === '3-cycle' ? 3 : 2;
+    const valid1Names = new Set(stage1.pieces.map((p) => p.name));
+    if (
+      finderPieces1.length !== need1 ||
+      new Set(finderPieces1).size !== need1 ||
+      finderPieces1.some((n) => !valid1Names.has(n))
+    ) {
+      finderPieces1 = pickDefaultPieces(stage1, need1);
+    }
+
+    finderStage1LabelEl.textContent = finderOp === '2+2-swap' ? 'First swap' : 'Piece type';
+    finderReverseBtn.hidden = finderOp !== '3-cycle';
+
+    const sep1 =
+      finderOp === '3-cycle' ? '→' : finderOp === '2-flip' || finderOp === '2-twist' ? '&' : '↔';
+    renderPieceDropdownRow(finderPieces1RowEl, stage1, finderPieces1, sep1, (idx, val) => {
+      const prev = finderPieces1[idx];
+      const dupIdx = finderPieces1.indexOf(val);
+      if (dupIdx !== -1 && dupIdx !== idx) {
+        finderPieces1[dupIdx] = prev;
+      }
+      finderPieces1[idx] = val;
+      renderFinderControls();
+    });
+
+    // Pair 2 for 2+2-swap
+    const isDouble = finderOp === '2+2-swap';
+    finderPair2WrapEl.hidden = !isDouble;
+    if (isDouble) {
+      if (!eligible.some((s) => s.stageKey === finderStage2Key)) {
+        // Default pair 2 to a second non-center stage if available (great for PLL parity!), else stage1
+        const alt = eligible.find((s) => s.stageKey !== stage1.stageKey && !s.isCenterLike);
+        finderStage2Key = alt ? alt.stageKey : stage1.stageKey;
+      }
+      const stage2 = eligible.find((s) => s.stageKey === finderStage2Key) || stage1;
+
+      finderStage2El.replaceChildren();
+      for (const s of eligible) {
+        const opt = document.createElement('option');
+        opt.value = s.stageKey;
+        opt.textContent = `${s.label} (${s.pieces.length})`;
+        if (s.stageKey === stage2.stageKey) opt.selected = true;
+        finderStage2El.appendChild(opt);
+      }
+
+      const valid2Names = new Set(stage2.pieces.map((p) => p.name));
+      const excl = stage2.stageKey === stage1.stageKey ? new Set(finderPieces1) : new Set();
+      if (
+        finderPieces2.length !== 2 ||
+        finderPieces2[0] === finderPieces2[1] ||
+        finderPieces2.some((n) => !valid2Names.has(n) || excl.has(n))
+      ) {
+        finderPieces2 = pickDefaultPieces(stage2, 2, excl);
+      }
+
+      renderPieceDropdownRow(finderPieces2RowEl, stage2, finderPieces2, '↔', (idx, val) => {
+        const prev = finderPieces2[idx];
+        const dupIdx = finderPieces2.indexOf(val);
+        if (dupIdx !== -1 && dupIdx !== idx) {
+          finderPieces2[dupIdx] = prev;
+        }
+        finderPieces2[idx] = val;
+        renderFinderControls();
+      });
+    }
+
+    finderTwistWrapEl.hidden = finderOp !== '2-twist';
+    const showOri =
+      (finderOp === '3-cycle' || finderOp === '2-swap' || finderOp === '2+2-swap') &&
+      (stage1.isOrientable ||
+        (isDouble && eligible.find((s) => s.stageKey === finderStage2Key)?.isOrientable));
+    finderOriWrapEl.hidden = !showOri;
+
+    renderFinderPreserveCheckboxes();
+    renderFinderTargetPreview();
+    finderSearchBtn.disabled = false;
+  }
+
+  function syncFinderCatalog() {
+    const nextKey = guideData
+      ? `${activePuzzleId}:${guideData.cubeHex}:${guideData.status}:${guideData.candidates?.length || 0}`
+      : `${activePuzzleId}:pending`;
+
+    if (!guideData) {
+      finderCatalog = null;
+      finderCatalogKey = nextKey;
+      finderFormEl.hidden = true;
+      finderEmptyNoticeEl.hidden = false;
+      finderEmptyNoticeEl.textContent =
+        guideCubeBuildingFor !== null
+          ? 'Analyzing puzzle first — controls will appear in a moment…'
+          : 'Switch here or update the puzzle above to analyze movable pieces.';
+      finderCatalogMetaEl.textContent = '';
+      clearFinderResults('Waiting for puzzle analysis…');
+      return;
+    }
+
+    if (guideData.status !== 'ready') {
+      finderCatalog = null;
+      finderCatalogKey = nextKey;
+      finderFormEl.hidden = true;
+      finderEmptyNoticeEl.hidden = false;
+      finderEmptyNoticeEl.textContent = guideData.reason || 'No movable pieces on this puzzle.';
+      finderCatalogMetaEl.textContent = '';
+      clearFinderResults(guideData.reason || 'Puzzle has no solvable cycles.');
+      return;
+    }
+
+    if (nextKey === finderCatalogKey && finderCatalog) return;
+    const puzzleChanged = !finderCatalogKey.startsWith(`${activePuzzleId}:${guideData.cubeHex}:`);
+    finderCatalogKey = nextKey;
+    finderCatalog = buildFinderCatalog(activePuzzleId, solvedCube, guideData);
+
+    const totalMovable = finderCatalog.stages.reduce((acc, s) => acc + s.pieces.length, 0);
+    finderCatalogMetaEl.textContent = `${totalMovable} movable pieces · ${finderCatalog.stages.length} ${finderCatalog.stages.length === 1 ? 'group' : 'groups'}`;
+
+    if (puzzleChanged) {
+      finderUncheckedPreserve.clear();
+      clearFinderResults('Pick a target case and click Find Algorithms.');
+    }
+
+    if (finderCatalog.supportedOps.length === 0) {
+      finderFormEl.hidden = true;
+      finderEmptyNoticeEl.hidden = false;
+      finderEmptyNoticeEl.textContent = 'No movable cycles or flips found on this bandaged puzzle.';
+      return;
+    }
+
+    renderFinderControls();
+  }
+
+  function renderFinderResults(res) {
+    destroyFinderPlayers();
+    finderResultsEl.replaceChildren();
+    finderDiagEl.hidden = true;
+    finderDiagEl.classList.remove('is-impossible');
+    finderDiagEl.replaceChildren();
+
+    if (res.status === 'impossible' || res.status === 'not_found' || res.status === 'error') {
+      finderStatusEl.textContent =
+        res.status === 'impossible'
+          ? 'Impossible on this puzzle'
+          : res.status === 'not_found'
+            ? `No match (${res.elapsedMs}ms)`
+            : 'Invalid selection';
+      finderDiagEl.hidden = false;
+      if (res.status === 'impossible') finderDiagEl.classList.add('is-impossible');
+
+      const title = document.createElement('div');
+      title.className = 'finder-diag-title';
+      title.textContent = res.reason || 'Could not find an algorithm.';
+      finderDiagEl.appendChild(title);
+
+      if (res.suggestion) {
+        const sug = document.createElement('div');
+        sug.className = 'finder-diag-suggestion';
+        sug.textContent = res.suggestion;
+        finderDiagEl.appendChild(sug);
+      }
+      return;
+    }
+
+    const list = res.results || [];
+    finderStatusEl.textContent = `Found ${list.length} ${list.length === 1 ? 'algorithm' : 'algorithms'} in ${res.elapsedMs}ms`;
+
+    const cube = guideData?.cubeHex ? BigInt(guideData.cubeHex) : solvedCube;
+    const isBig = activePuzzleId !== '3x3';
+    const sks = finderOp === '2+2-swap' ? [finderStage1Key, finderStage2Key] : [finderStage1Key];
+    const hlKeys = buildFinderHighlightKeys(res.highlightNames || [], sks);
+
+    for (const alg of list) {
+      const li = document.createElement('li');
+      li.className = isBig ? 'guide-alg-item is-4x4' : 'guide-alg-item';
+
+      const col3d = document.createElement('div');
+      col3d.className = 'alg-3d-col';
+
+      const canvas = document.createElement('canvas');
+      const postState = P.getStateAfterMoves(alg.rawMoves, 1);
+      const preview3d = P.attachDraggable3D(canvas, postState, cube, {
+        width: isBig ? 196 : 146,
+        height: isBig ? 168 : 124,
+        dimUntouched: true,
+        highlightHomeKeys: hlKeys,
+      });
+      col3d.appendChild(canvas);
+
+      const colInfo = document.createElement('div');
+      colInfo.className = 'alg-info-col';
+
+      const headlineRow = document.createElement('div');
+      headlineRow.className = 'alg-headline-row';
+
+      const headline = document.createElement('div');
+      headline.className = 'alg-headline';
+      headline.textContent = res.targetSummary;
+
+      const roleTag = document.createElement('span');
+      roleTag.className = 'alg-role-tag';
+      roleTag.textContent = alg.methodLabel;
+
+      headlineRow.append(headline, roleTag);
+      colInfo.appendChild(headlineRow);
+
+      const exprEl = document.createElement('div');
+      exprEl.className = 'alg-expr';
+      exprEl.textContent = alg.exprText;
+      colInfo.appendChild(exprEl);
+
+      const sideEl = document.createElement('div');
+      sideEl.className = 'alg-side-note';
+      sideEl.textContent = alg.sideEffects;
+      colInfo.appendChild(sideEl);
+
+      const actionsRow = document.createElement('div');
+      actionsRow.className = 'alg-actions-row';
+
+      const lenSpan = document.createElement('span');
+      lenSpan.textContent = `${alg.moveCount} ${alg.moveCount === 1 ? 'move' : 'moves'}`;
+      actionsRow.appendChild(lenSpan);
+
+      // Inline 3D animator (identical to Solving Guide cards)
+      let animPlayer = null;
+      let animWrap = null;
+      let animPlayBtn = null;
+      let animStepLabel = null;
+      let animMoveLabel = null;
+      let animMoves = [];
+
+      const stopInlineAnim = () => {
+        if (animPlayer) {
+          animPlayer.destroy();
+          activeFinderPlayers.delete(animPlayer);
+          animPlayer = null;
+        }
+        if (animWrap) {
+          animWrap.remove();
+          animWrap = null;
+        }
+        canvas.hidden = false;
+        animateBtn.textContent = '▶ animate';
+        animateBtn.setAttribute('aria-pressed', 'false');
+      };
+
+      const startInlineAnim = () => {
+        stopInlineAnim();
+        canvas.hidden = true;
+        animMoves = P.preparePlayerMoves(alg.rawMoves);
+
+        animWrap = document.createElement('div');
+        animWrap.className = 'alg-anim-wrap';
+
+        const animCanvas = document.createElement('canvas');
+        animCanvas.className = 'alg-anim-canvas';
+        animCanvas.style.width = `${isBig ? 196 : 164}px`;
+        animCanvas.style.height = `${isBig ? 168 : 160}px`;
+        animCanvas.setAttribute('aria-label', 'Animated 3D sequence playback');
+
+        const ctrlBar = document.createElement('div');
+        ctrlBar.className = 'alg-anim-controls';
+        const mkBtn = (label, title, onClick) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'alg-anim-btn';
+          b.textContent = label;
+          b.title = title;
+          b.addEventListener('click', onClick);
+          return b;
+        };
+
+        const btnStart = mkBtn('⏮', 'Jump to start', () => animPlayer?.goToStep(0));
+        const btnPrev = mkBtn('◀', 'Step back', () => animPlayer?.stepBackward());
+        animPlayBtn = mkBtn('▶', 'Play / Pause', () => animPlayer?.togglePlay());
+        const btnNext = mkBtn('▶|', 'Step forward', () => animPlayer?.stepForward());
+        const btnEnd = mkBtn('⏭', 'Jump to end', () => animPlayer?.goToStep(animMoves.length));
+
+        const statusRow = document.createElement('div');
+        statusRow.className = 'alg-anim-status';
+        animStepLabel = document.createElement('span');
+        animStepLabel.className = 'mono-meta';
+        animStepLabel.textContent = `0 / ${animMoves.length}`;
+        animMoveLabel = document.createElement('span');
+        animMoveLabel.className = 'alg-anim-move';
+        statusRow.append(animStepLabel, animMoveLabel);
+
+        ctrlBar.append(btnStart, btnPrev, animPlayBtn, btnNext, btnEnd);
+        animWrap.append(animCanvas, ctrlBar, statusRow);
+        col3d.appendChild(animWrap);
+
+        const cam = preview3d.getCamera ? preview3d.getCamera() : {};
+        animPlayer = P.createPlayer(animCanvas, {
+          showFaceLabels: true,
+          dimUntouched: true,
+          highlightHomeKeys: hlKeys,
+          yaw: cam.yaw,
+          pitch: cam.pitch,
+          onStepChange: ({ stepIndex, totalSteps, playing }) => {
+            if (animPlayBtn) animPlayBtn.textContent = playing ? '⏸' : '▶';
+            if (animStepLabel) animStepLabel.textContent = `${stepIndex} / ${totalSteps}`;
+            if (animMoveLabel) {
+              animMoveLabel.textContent =
+                stepIndex < animMoves.length
+                  ? `next: ${animMoves[stepIndex]}`
+                  : totalSteps > 0
+                    ? 'done'
+                    : '';
+            }
+          },
+        });
+        activeFinderPlayers.add(animPlayer);
+        animPlayer.setBaseShape(cube);
+        animPlayer.setAlgorithm(animMoves, { autoplay: true });
+
+        animateBtn.textContent = 'stop animation';
+        animateBtn.setAttribute('aria-pressed', 'true');
+      };
+
+      const animateBtn = document.createElement('button');
+      animateBtn.type = 'button';
+      animateBtn.className = 'btn-link';
+      animateBtn.textContent = '▶ animate';
+      animateBtn.setAttribute('aria-pressed', 'false');
+      animateBtn.addEventListener('click', () => {
+        if (animPlayer) stopInlineAnim();
+        else startInlineAnim();
+      });
+      actionsRow.appendChild(animateBtn);
+
+      const rawStr = alg.rawMoves.join(' ');
+      let rawBox = null;
+      if (alg.exprText !== rawStr) {
+        const expandBtn = document.createElement('button');
+        expandBtn.type = 'button';
+        expandBtn.className = 'btn-link';
+        expandBtn.textContent = 'expand moves';
+        rawBox = document.createElement('div');
+        rawBox.className = 'alg-raw-box';
+        rawBox.hidden = true;
+        rawBox.textContent = rawStr;
+        expandBtn.addEventListener('click', () => {
+          rawBox.hidden = !rawBox.hidden;
+          expandBtn.textContent = rawBox.hidden ? 'expand moves' : 'hide moves';
+        });
+        actionsRow.appendChild(expandBtn);
+      }
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'btn-link';
+      copyBtn.textContent = 'copy';
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(rawStr);
+          copyBtn.textContent = 'copied';
+          setTimeout(() => {
+            copyBtn.textContent = 'copy';
+          }, 1000);
+        } catch {
+          // Ignore clipboard errors
+        }
+      });
+      actionsRow.appendChild(copyBtn);
+
+      const twz = document.createElement('a');
+      twz.href = P.twizzleUrl(alg.exprText);
+      twz.target = '_blank';
+      twz.rel = 'noopener noreferrer';
+      twz.className = 'btn-link';
+      twz.textContent = 'twizzle ↗';
+      actionsRow.appendChild(twz);
+
+      colInfo.appendChild(actionsRow);
+      if (rawBox) colInfo.appendChild(rawBox);
+
+      li.append(col3d, colInfo);
+      finderResultsEl.appendChild(li);
+    }
+  }
+
+  async function runFinderSearch() {
+    if (!guideData || guideData.status !== 'ready' || !finderCatalog) return;
+
+    const puzzleAtStart = activePuzzleId;
+    const cubeAtStart = solvedCube;
+    const preserveStageKeys = finderCatalog.stages
+      .filter((s) => {
+        if (s.stageKey === finderStage1Key) return true;
+        if (finderOp === '2+2-swap' && s.stageKey === finderStage2Key) return true;
+        return !finderUncheckedPreserve.has(s.stageKey);
+      })
+      .map((s) => s.stageKey);
+
+    const targetSpec = {
+      op: finderOp,
+      stageKey: finderStage1Key,
+      pieces: finderPieces1.slice(),
+      ...(finderOp === '2+2-swap'
+        ? { stageKey2: finderStage2Key, pieces2: finderPieces2.slice() }
+        : {}),
+      ...(finderOp === '2-twist' ? { twistDir: finderTwistDirEl.value } : {}),
+      ignoreOrientation: finderIgnoreOriEl.checked,
+      preserveStageKeys,
+    };
+
+    finderSearchBtn.disabled = true;
+    finderCancelBtn.hidden = false;
+    finderStatusEl.textContent = 'Searching…';
+    finderDiagEl.hidden = true;
+
+    try {
+      const res = await finderRunner.run(
+        'find_alg',
+        {
+          puzzle: puzzleAtStart,
+          cube: cubeAtStart.toString(),
+          guideData,
+          targetSpec,
+          maxResults: 6,
+        },
+        ({ detail }) => {
+          if (puzzleAtStart !== activePuzzleId || cubeAtStart !== solvedCube) return;
+          if (detail) finderStatusEl.textContent = detail;
+        },
+      );
+      if (puzzleAtStart !== activePuzzleId || cubeAtStart !== solvedCube) return;
+      finderSearchBtn.disabled = false;
+      finderCancelBtn.hidden = true;
+      renderFinderResults(res);
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      finderSearchBtn.disabled = false;
+      finderCancelBtn.hidden = true;
+      finderStatusEl.textContent = `Error: ${err.message}`;
+    }
+  }
+
+  finderOpGroupEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('.finder-op-btn');
+    if (!btn || btn.disabled) return;
+    finderOp = btn.dataset.op;
+    renderFinderControls();
+  });
+
+  finderStage1El.addEventListener('change', () => {
+    finderStage1Key = finderStage1El.value;
+    finderPieces1 = [];
+    renderFinderControls();
+  });
+
+  finderStage2El.addEventListener('change', () => {
+    finderStage2Key = finderStage2El.value;
+    finderPieces2 = [];
+    renderFinderControls();
+  });
+
+  finderReverseBtn.addEventListener('click', () => {
+    if (finderOp === '3-cycle' && finderPieces1.length === 3) {
+      finderPieces1 = [finderPieces1[0], finderPieces1[2], finderPieces1[1]];
+      renderFinderControls();
+    }
+  });
+
+  finderTwistDirEl.addEventListener('change', () => renderFinderTargetPreview());
+  finderSearchBtn.addEventListener('click', runFinderSearch);
+  finderCancelBtn.addEventListener('click', () => {
+    finderRunner.cancel();
+    finderCancelBtn.hidden = true;
+    finderSearchBtn.disabled = false;
+    finderStatusEl.textContent = 'Search cancelled.';
+  });
+
   // --- Wire Solved Cube Editor ---
   const solvedEditor = createCubeEditor({
     netEl: document.getElementById('solved-net'),
@@ -1835,6 +2741,8 @@ document.addEventListener('DOMContentLoaded', () => {
     clearTimeout(guideTimer);
     guideRunner.cancel();
     destroyGuidePlayers();
+    finderRunner.cancel();
+    destroyFinderPlayers();
     guideStagesEl.style.minHeight = '';
     guideCubeBuildingFor = null;
     guidePuzzleBuildingFor = null;
@@ -1859,21 +2767,36 @@ document.addEventListener('DOMContentLoaded', () => {
   // --- Tabs ---
   const tabRestore = document.getElementById('tab-restore');
   const tabGuide = document.getElementById('tab-guide');
+  const tabFinder = document.getElementById('tab-finder');
   const panelRestore = document.getElementById('panel-restore');
   const panelGuide = document.getElementById('panel-guide');
+  const panelFinder = document.getElementById('panel-finder');
 
   function activateTab(name) {
     activeTab = name;
     const isRestore = name === 'restore';
+    const isGuide = name === 'guide';
+    const isFinder = name === 'finder';
+
     tabRestore.classList.toggle('is-active', isRestore);
     tabRestore.setAttribute('aria-selected', String(isRestore));
-    tabGuide.classList.toggle('is-active', !isRestore);
-    tabGuide.setAttribute('aria-selected', String(!isRestore));
+    tabGuide.classList.toggle('is-active', isGuide);
+    tabGuide.setAttribute('aria-selected', String(isGuide));
+    tabFinder.classList.toggle('is-active', isFinder);
+    tabFinder.setAttribute('aria-selected', String(isFinder));
+
     panelRestore.hidden = !isRestore;
-    panelGuide.hidden = isRestore;
+    panelGuide.hidden = !isGuide;
+    panelFinder.hidden = !isFinder;
+
+    if (!isGuide) {
+      for (const p of activeGuidePlayers) p.pause();
+    }
+    if (!isFinder) {
+      for (const p of activeFinderPlayers) p.pause();
+    }
 
     if (isRestore) {
-      for (const p of activeGuidePlayers) p.pause();
       csPlayerUI.getPlayer()?.render();
     } else {
       const alreadyBuilt =
@@ -1883,12 +2806,16 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!alreadyBuilt && !alreadyBuilding) {
         scheduleGuideBuild();
       }
+      if (isFinder) {
+        syncFinderCatalog();
+      }
     }
     syncUrl();
   }
 
   tabRestore.addEventListener('click', () => activateTab('restore'));
   tabGuide.addEventListener('click', () => activateTab('guide'));
+  tabFinder.addEventListener('click', () => activateTab('finder'));
 
   function syncUrl() {
     writeUrlState({
