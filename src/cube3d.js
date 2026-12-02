@@ -344,7 +344,10 @@ function drawStaticCubeFaceFirst(
     if (dimUntouched && isSlotMuted(0, 0)) {
       const badgeR = 0.34;
       const liftBadge = LIFT + 0.003;
-      const badgeFill = shadeRgb(FACE_COLORS[dir], shade);
+      const ctrPos = slotPos(0, 0);
+      const ctrCubie = byPos.get(`${ctrPos[0]},${ctrPos[1]},${ctrPos[2]}`);
+      const ctrCode = (ctrCubie && ctrCubie.stickers[dir]) || dir;
+      const badgeFill = shadeRgb(FACE_COLORS[ctrCode], shade);
       drawQuad(
         ctx,
         rectOnPlane(liftBadge, -badgeR, badgeR, -badgeR, badgeR),
@@ -361,15 +364,19 @@ function drawStaticCubeFaceFirst(
       const facing = dot(n, normalize(toCam));
       if (facing > 0.28 && !getBit(bonds, FACE_CENTER_BOND[dir])) {
         const pCtr = projectPoint(ptOnPlane(liftBadge + 0.002, 0, 0), cam, cx, cy, focal);
-        const pEdge = projectPoint(ptOnPlane(liftBadge + 0.002, badgeR, 0), cam, cx, cy, focal);
-        const halfPx = Math.hypot(pEdge[0] - pCtr[0], pEdge[1] - pCtr[1]);
+        const pU = projectPoint(ptOnPlane(liftBadge + 0.002, badgeR, 0), cam, cx, cy, focal);
+        const pV = projectPoint(ptOnPlane(liftBadge + 0.002, 0, badgeR), cam, cx, cy, focal);
+        const halfPx =
+          0.5 *
+          (Math.hypot(pU[0] - pCtr[0], pU[1] - pCtr[1]) +
+            Math.hypot(pV[0] - pCtr[0], pV[1] - pCtr[1]));
         const fontSize = Math.max(7.5, Math.min(11, halfPx * 1.45));
         ctx.save();
         ctx.font = `700 ${fontSize.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = dir === 'U' || dir === 'D' || dir === 'L' ? '#111827' : '#ffffff';
-        ctx.fillText(dir, pCtr[0], pCtr[1] + 0.4);
+        ctx.fillStyle = ctrCode === 'U' || ctrCode === 'D' || ctrCode === 'L' ? '#111827' : '#ffffff';
+        ctx.fillText(ctrCode, pCtr[0], pCtr[1] + 0.4);
         ctx.restore();
       }
     }
@@ -603,13 +610,12 @@ function drawHalfStickersSeamless(
     const c = group[i];
     byPos.set(`${c.pos[0]},${c.pos[1]},${c.pos[2]}`, c);
   }
-  const baseRgbFor = (c, code) => {
-    if (!dimUntouched) return FACE_COLORS[code];
-    const muted = highlightHomeKeys
+  const isCubieMuted = (c) =>
+    dimUntouched &&
+    (highlightHomeKeys
       ? !highlightHomeKeys.has(`${c.home[0]},${c.home[1]},${c.home[2]}`)
-      : isCubieSolved(c);
-    return muted ? MUTED_COLOR : FACE_COLORS[code];
-  };
+      : isCubieSolved(c));
+  const baseRgbFor = (c, code) => (isCubieMuted(c) ? MUTED_COLOR : FACE_COLORS[code]);
 
   const STICKER = 0.415;
   const LIFT = 0.504;
@@ -669,12 +675,48 @@ function drawHalfStickersSeamless(
           drawQuad(ctx, rectOnCubie(c.pos, OVERLAP, 1 - OVERLAP, OVERLAP, 1 - OVERLAP), fill, cam, cx, cy, focal);
         }
       }
+    }
 
-      // Center-core lock X
+    // Center orientation badge, face letter, and center-core lock X (drawn on top of stickers & bridges)
+    for (let i = 0; i < group.length; i++) {
+      const c = group[i];
       const isCenter =
         Math.abs(c.pos[0]) + Math.abs(c.pos[1]) + Math.abs(c.pos[2]) === 1 &&
         dot(c.pos, n) === 1;
-      if (isCenter && getBit(bonds, FACE_CENTER_BOND[dir])) {
+      if (!isCenter) continue;
+
+      if (isCubieMuted(c)) {
+        const badgeR = 0.34;
+        const liftBadge = LIFT + 0.003;
+        const ctrCode = c.stickers[dir] || dir;
+        const badgeFill = shadeRgb(FACE_COLORS[ctrCode], shade);
+        const badgeQuad = [
+          xform(add3(c.pos, add3(scale3(n, liftBadge), add3(scale3(u, -badgeR), scale3(v, -badgeR))))),
+          xform(add3(c.pos, add3(scale3(n, liftBadge), add3(scale3(u, badgeR), scale3(v, -badgeR))))),
+          xform(add3(c.pos, add3(scale3(n, liftBadge), add3(scale3(u, badgeR), scale3(v, badgeR))))),
+          xform(add3(c.pos, add3(scale3(n, liftBadge), add3(scale3(u, -badgeR), scale3(v, badgeR))))),
+        ];
+        drawQuad(ctx, badgeQuad, badgeFill, cam, cx, cy, focal, 'rgba(20, 22, 26, 0.45)', 0.75);
+
+        const facing = dot(worldN, normalize(toCam));
+        if (facing > 0.28 && !getBit(bonds, FACE_CENTER_BOND[dir])) {
+          const liftText = liftBadge + 0.002;
+          const pCtr = projectPoint(xform(add3(c.pos, scale3(n, liftText))), cam, cx, cy, focal);
+          const pU = projectPoint(xform(add3(c.pos, add3(scale3(n, liftText), scale3(u, badgeR)))), cam, cx, cy, focal);
+          const pV = projectPoint(xform(add3(c.pos, add3(scale3(n, liftText), scale3(v, badgeR)))), cam, cx, cy, focal);
+          const halfPx = 0.5 * (Math.hypot(pU[0] - pCtr[0], pU[1] - pCtr[1]) + Math.hypot(pV[0] - pCtr[0], pV[1] - pCtr[1]));
+          const fontSize = Math.max(7.5, Math.min(11, halfPx * 1.45));
+          ctx.save();
+          ctx.font = `700 ${fontSize.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = ctrCode === 'U' || ctrCode === 'D' || ctrCode === 'L' ? '#111827' : '#ffffff';
+          ctx.fillText(ctrCode, pCtr[0], pCtr[1] + 0.4);
+          ctx.restore();
+        }
+      }
+
+      if (getBit(bonds, FACE_CENTER_BOND[dir])) {
         const s = 0.24;
         const liftX = 0.509;
         const a1 = projectPoint(xform(add3(c.pos, add3(scale3(n, liftX), add3(scale3(u, -s), scale3(v, -s))))), cam, cx, cy, focal);
@@ -691,6 +733,7 @@ function drawHalfStickersSeamless(
         ctx.lineCap = 'round';
         ctx.stroke();
       }
+      break;
     }
   }
 }

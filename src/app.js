@@ -659,7 +659,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const csScrambleBtn = document.getElementById('cs-scramble');
 
   function renderSolvedPreview(state) {
-    solvedHexBadge.textContent = P.formatCubeHex(state);
+    const hexStr = P.formatCubeHex(state);
+    solvedHexBadge.textContent = hexStr;
+    solvedHexBadge.title = hexStr;
     const bonds = P.popcount(state);
     const freeList = P.getUnblockedList(state);
     const free = freeList.length;
@@ -669,7 +671,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const shapeText = shapeStats.isExact
       ? ` · ${shapeStats.componentSize} ${shapeStats.componentSize === 1 ? 'shape' : 'shapes'}`
       : '';
-    solvedBrief.textContent = `${bonds} ${bonds === 1 ? 'bond' : 'bonds'} · ${free}/${P.totalCuts} ${P.cutUnit} free${freeDetail}${shapeText}`;
+    const briefText = `${bonds} ${bonds === 1 ? 'bond' : 'bonds'} · ${free}/${P.totalCuts} ${P.cutUnit} free${freeDetail}${shapeText}`;
+    solvedBrief.textContent = briefText;
+    solvedBrief.title = briefText;
 
     if (csScrambleBtn) {
       const canScramble =
@@ -918,6 +922,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (guideData) {
       renderGuide();
     } else {
+      guideStagesEl.style.minHeight = '';
       guideStatusEl.textContent = 'Search cancelled.';
     }
   });
@@ -938,6 +943,14 @@ document.addEventListener('DOMContentLoaded', () => {
     guideCubeBuiltFor = null;
     guidePuzzleBuiltFor = null;
     resetGuideUiState();
+    if (activeTab === 'guide') {
+      const prevHeight = guideStagesEl.offsetHeight;
+      if (prevHeight > 0) {
+        guideStagesEl.style.minHeight = `${prevHeight}px`;
+      }
+    } else {
+      guideStagesEl.style.minHeight = '';
+    }
     guideStagesEl.replaceChildren();
 
     if (activeTab !== 'guide') {
@@ -1043,6 +1056,7 @@ document.addEventListener('DOMContentLoaded', () => {
       guidePuzzleBuildingFor = null;
       guideRefining = false;
       guideRefineDetail = '';
+      guideStagesEl.style.minHeight = '';
       guideStatusEl.textContent = `Error: ${err.message}`;
     }
   }
@@ -1059,13 +1073,17 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderGuide({ focusStageKey = null, focusDir = null } = {}) {
     destroyGuidePlayers();
     guideStagesEl.replaceChildren();
-    if (!guideData) return;
+    if (!guideData) {
+      guideStagesEl.style.minHeight = '';
+      return;
+    }
 
     if (
       guideData.status === 'locked' ||
       guideData.status === 'trivial' ||
       guideData.status === 'no_loops'
     ) {
+      guideStagesEl.style.minHeight = '';
       guideStatusEl.textContent = guideData.reason;
       guideFixedNoteEl.hidden = true;
       guidePreviewNoteEl.hidden = true;
@@ -1744,6 +1762,8 @@ document.addEventListener('DOMContentLoaded', () => {
       guideStagesEl.appendChild(sec);
     });
 
+    guideStagesEl.style.minHeight = '';
+
     if (focusTarget && !focusTarget.disabled) {
       focusTarget.focus();
     }
@@ -1815,6 +1835,7 @@ document.addEventListener('DOMContentLoaded', () => {
     clearTimeout(guideTimer);
     guideRunner.cancel();
     destroyGuidePlayers();
+    guideStagesEl.style.minHeight = '';
     guideCubeBuildingFor = null;
     guidePuzzleBuildingFor = null;
     guideRefining = false;

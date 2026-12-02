@@ -340,12 +340,15 @@ function drawStaticCube5FaceFirst(
     }
 
     const facing = dot(n, normalize(toCam));
+    const ctrPos = slotPos(0, 0);
+    const ctrCubie = byPos.get(`${ctrPos[0]},${ctrPos[1]},${ctrPos[2]}`);
+    const ctrCode = (ctrCubie && ctrCubie.stickers[dir]) || dir;
 
     // 5b. Colored center orientation badge with face letter on muted fixed centers (just like 3x3x3!)
     if (dimUntouched && isSlotMuted(0, 0)) {
       const badgeR = 0.39;
       const liftBadge = LIFT + 0.004;
-      const badgeFill = shadeRgb(FACE_COLORS[dir], shade);
+      const badgeFill = shadeRgb(FACE_COLORS[ctrCode], shade);
       drawQuad(
         ctx,
         rectOnPlane(liftBadge, -badgeR, badgeR, -badgeR, badgeR),
@@ -362,15 +365,19 @@ function drawStaticCube5FaceFirst(
     // Draw crisp face letter on the fixed center sticker when visible
     if (dimUntouched && facing > 0.25) {
       const pCtr = projectPoint(ptOnPlane(LIFT + 0.008, 0, 0), cam, cx, cy, focal);
-      const pEdge = projectPoint(ptOnPlane(LIFT + 0.008, 0.42, 0), cam, cx, cy, focal);
-      const halfPx = Math.hypot(pEdge[0] - pCtr[0], pEdge[1] - pCtr[1]);
+      const pU = projectPoint(ptOnPlane(LIFT + 0.008, 0.42, 0), cam, cx, cy, focal);
+      const pV = projectPoint(ptOnPlane(LIFT + 0.008, 0, 0.42), cam, cx, cy, focal);
+      const halfPx =
+        0.5 *
+        (Math.hypot(pU[0] - pCtr[0], pU[1] - pCtr[1]) +
+          Math.hypot(pV[0] - pCtr[0], pV[1] - pCtr[1]));
       const fontSize = Math.max(7.5, Math.min(11, halfPx * 1.45));
       ctx.save();
       ctx.font = `700 ${fontSize.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = dir === 'U' || dir === 'D' || dir === 'L' ? '#111827' : '#ffffff';
-      ctx.fillText(dir, pCtr[0], pCtr[1] + 0.4);
+      ctx.fillStyle = ctrCode === 'U' || ctrCode === 'D' || ctrCode === 'L' ? '#111827' : '#ffffff';
+      ctx.fillText(ctrCode, pCtr[0], pCtr[1] + 0.4);
       ctx.restore();
     }
   }
@@ -552,13 +559,12 @@ function drawSlabStickersSeamless5(
     const c = group[i];
     byPos.set(`${c.pos[0]},${c.pos[1]},${c.pos[2]}`, c);
   }
-  const baseRgbFor = (c, code) => {
-    if (!dimUntouched) return FACE_COLORS[code];
-    const muted = highlightHomeKeys
+  const isCubieMuted = (c) =>
+    dimUntouched &&
+    (highlightHomeKeys
       ? !highlightHomeKeys.has(`${c.home[0]},${c.home[1]},${c.home[2]}`)
-      : isCubieSolved5(c);
-    return muted ? MUTED_COLOR : FACE_COLORS[code];
-  };
+      : isCubieSolved5(c));
+  const baseRgbFor = (c, code) => (isCubieMuted(c) ? MUTED_COLOR : FACE_COLORS[code]);
 
   const STICKER = 0.415;
   const LIFT = 0.505;
@@ -620,6 +626,52 @@ function drawSlabStickersSeamless5(
         ) {
           drawQuad(ctx, rectOnCubie(c.pos, OVERLAP, 1 - OVERLAP, OVERLAP, 1 - OVERLAP), fill, cam, cx, cy, focal);
         }
+      }
+    }
+
+    // Center orientation badge & face letter on the fixed center cubie (matches drawStaticCube5FaceFirst)
+    if (dimUntouched) {
+      for (let i = 0; i < group.length; i++) {
+        const c = group[i];
+        const isCenter =
+          Math.abs(c.pos[0]) + Math.abs(c.pos[1]) + Math.abs(c.pos[2]) === 2 &&
+          dot(c.pos, n) === 2;
+        if (!isCenter) continue;
+
+        const ctrCode = c.stickers[dir] || dir;
+        if (isCubieMuted(c)) {
+          const badgeR = 0.39;
+          const liftBadge = LIFT + 0.004;
+          const badgeFill = shadeRgb(FACE_COLORS[ctrCode], shade);
+          const badgeQuad = [
+            xform(add3(c.pos, add3(scale3(n, liftBadge), add3(scale3(u, -badgeR), scale3(v, -badgeR))))),
+            xform(add3(c.pos, add3(scale3(n, liftBadge), add3(scale3(u, badgeR), scale3(v, -badgeR))))),
+            xform(add3(c.pos, add3(scale3(n, liftBadge), add3(scale3(u, badgeR), scale3(v, badgeR))))),
+            xform(add3(c.pos, add3(scale3(n, liftBadge), add3(scale3(u, -badgeR), scale3(v, badgeR))))),
+          ];
+          drawQuad(ctx, badgeQuad, badgeFill, cam, cx, cy, focal, 'rgba(20, 22, 26, 0.55)', 0.75);
+        }
+
+        const facing = dot(worldN, normalize(toCam));
+        if (facing > 0.25) {
+          const liftText = LIFT + 0.008;
+          const pCtr = projectPoint(xform(add3(c.pos, scale3(n, liftText))), cam, cx, cy, focal);
+          const pU = projectPoint(xform(add3(c.pos, add3(scale3(n, liftText), scale3(u, 0.42)))), cam, cx, cy, focal);
+          const pV = projectPoint(xform(add3(c.pos, add3(scale3(n, liftText), scale3(v, 0.42)))), cam, cx, cy, focal);
+          const halfPx =
+            0.5 *
+            (Math.hypot(pU[0] - pCtr[0], pU[1] - pCtr[1]) +
+              Math.hypot(pV[0] - pCtr[0], pV[1] - pCtr[1]));
+          const fontSize = Math.max(7.5, Math.min(11, halfPx * 1.45));
+          ctx.save();
+          ctx.font = `700 ${fontSize.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = ctrCode === 'U' || ctrCode === 'D' || ctrCode === 'L' ? '#111827' : '#ffffff';
+          ctx.fillText(ctrCode, pCtr[0], pCtr[1] + 0.4);
+          ctx.restore();
+        }
+        break;
       }
     }
   }

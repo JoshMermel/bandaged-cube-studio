@@ -1049,9 +1049,41 @@ export class Cube3DPlayer4 {
       drawSlab(back, false);
     }
 
-    if (this.showFaceLabels) {
+    if (this.dimUntouched || this.showFaceLabels) {
+      let mutedFullDirs = null;
+      let compactDirs = null;
+      if (this.dimUntouched) {
+        mutedFullDirs = new Set();
+        compactDirs = new Set();
+        const byPos = new Map();
+        for (let i = 0; i < this.cubies.length; i++) {
+          const c = this.cubies[i];
+          byPos.set(`${c.pos[0]},${c.pos[1]},${c.pos[2]}`, c);
+        }
+        const isMutedAt = (p) => {
+          const cubie = byPos.get(`${p[0]},${p[1]},${p[2]}`);
+          if (!cubie) return true;
+          if (this.highlightHomeKeys) {
+            return !this.highlightHomeKeys.has(`${cubie.home[0]},${cubie.home[1]},${cubie.home[2]}`);
+          }
+          return isCubieSolved4(cubie);
+        };
+        for (let f = 0; f < FACE_BASES.length; f++) {
+          const { dir, n, u, v } = FACE_BASES[f];
+          const slotPos = (iu, iv) => add3(scale3(n, 3), add3(scale3(u, iu), scale3(v, iv)));
+          const allCentersMuted =
+            isMutedAt(slotPos(-1, -1)) &&
+            isMutedAt(slotPos(1, -1)) &&
+            isMutedAt(slotPos(-1, 1)) &&
+            isMutedAt(slotPos(1, 1));
+          if (allCentersMuted) mutedFullDirs.add(dir);
+          else compactDirs.add(dir);
+        }
+      }
       drawSpatialFaceBadges4(ctx, cam, lightDir, cx, cy, focal, {
-        activeFaceDir: moveFaceDir4(this.anim.move),
+        mutedFullDirs,
+        compactDirs,
+        activeFaceDir: this.dimUntouched ? null : moveFaceDir4(this.anim.move),
       });
     }
 
