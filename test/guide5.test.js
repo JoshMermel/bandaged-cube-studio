@@ -665,4 +665,22 @@ test('Adversarial 5x5x5 regressions: auto-solved stages, monochrome center bars,
       'Expected annotated multi-move setup details on 5x5 tcenters',
     );
   }
+
+  // 9. Round 3 3-fold-symmetric 5x5 (DBL + 3 mono center bars):
+  //    Aut-expanded setups cover all X-centers & 2+2 center swap tip surfaced
+  {
+    const r3Cube = 0x400000004000040000000000000000230000000000230023n;
+    const r3Data = buildGuideData5(r3Cube, { depth: 'deep' });
+    const r3Stages = curateStages5(r3Data, r3Data.defaultStageOrder);
+    const sXCenters = r3Stages.find((s) => s.stageKey === 'xcenters');
+    assert.ok(sXCenters);
+    assert.ok(
+      sXCenters.setupMoveDetails.length >= 2,
+      `Expected Aut-expanded setups on 5x5-R3A xcenters, got: ${JSON.stringify(sXCenters.setupMoveDetails)}`,
+    );
+    assert.ok(
+      sXCenters.commutatorTip && sXCenters.commutatorTip.includes('2+2 center swap'),
+      `Expected 2+2 center swap tip on 5x5-R3A xcenters, got: ${sXCenters.commutatorTip}`,
+    );
+  }
 });

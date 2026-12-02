@@ -390,6 +390,22 @@ test('4x4x4 usability audit regressions: conjugate power factoring, center ranki
     r2Centers.setupMoveDetails.some((d) => d.fullEffect.includes('Ldf')),
     `Expected Ldf to be covered by 4x4 centers setupMoveDetails: ${JSON.stringify(r2Centers.setupMoveDetails)}`,
   );
+
+  // 9. Round 3 no-anchor 4x4 (4-fold symmetry): Aut-expanded setups cover Ldb & cross-face center 2-swap promoted
+  const r3Cube = 0x108000880000c00000003011n;
+  const r3Guide = buildGuideData4(r3Cube, { depth: 'deep' });
+  const r3Stages = curateStages4(r3Guide, r3Guide.defaultStageOrder);
+  const r3Centers = r3Stages.find((s) => s.stageKey === 'centers');
+  assert.ok(r3Centers);
+  assert.equal(
+    r3Centers.algorithms[0].tag,
+    'swap',
+    `Expected 8m cross-face center 2-swap ranked #1, got ${r3Centers.algorithms[0].tag} (${r3Centers.algorithms[0].exprText})`,
+  );
+  assert.ok(
+    r3Centers.setupMoveDetails.some((d) => d.fullEffect.includes('Ldb')),
+    `Expected Aut-expanded setups to cover Ldb on 4x4-R3A: ${JSON.stringify(r3Centers.setupMoveDetails)}`,
+  );
 });
 
 test('Expert solver feedback regressions: Burr 4 labels, AI 4x4 free Stage-1 re-grip, Bricks 4x4 wing flip & same-face centers', () => {

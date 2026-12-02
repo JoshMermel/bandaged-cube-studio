@@ -1195,6 +1195,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (setupDetails.length > 0) {
           const lbl = document.createElement('span');
           lbl.textContent = 'Useful setup moves [S : alg]: ';
+          lbl.title =
+            'Apply S, run a sequence, then undo S\'. Even if S temporarily moves earlier-stage pieces, S\' restores them cleanly whenever the sequence leaves earlier stages fixed.';
           tipP.appendChild(lbl);
           setupDetails.forEach((item, idx) => {
             if (idx > 0) tipP.appendChild(document.createTextNode(', '));

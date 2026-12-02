@@ -70,6 +70,8 @@ import { randomOutAndBack4 } from './solver4.js';
 import {
   CUBE_SYMMETRIES_4,
   PROPER_ROTATIONS_4,
+  applySymmetryToSequence4,
+  buildPieceNameSymMap4,
   closeImpliedBonds4,
   getShapeAutomorphisms4,
 } from './symmetry4.js';
@@ -1615,7 +1617,11 @@ function buildStagePoints72(decomp, orbitRoot = null) {
 // --- Stage Role Classification & Curation ---
 
 function classifyStageRole4(ge) {
-  const cycLens = ge.cycles.map((c) => c.length);
+  const crossCycles = ge.sameFaceFlags
+    ? ge.cycles.filter((_, i) => !ge.sameFaceFlags[i])
+    : ge.cycles;
+  const activeCycles = crossCycles.length > 0 ? crossCycles : ge.cycles;
+  const cycLens = activeCycles.map((c) => c.length);
   const inPlace = ge.inPlace.length;
 
   if (cycLens.length === 0 && inPlace > 0) {
@@ -1938,10 +1944,13 @@ export function curateStages4(guideData, stageOrder, options = {}) {
             : tag === 'twist' || tag === 'orient'
               ? 2
               : 3;
+      const effectiveAffected = ge.sameFaceFlags
+        ? ge.cycles.reduce((acc, cyc, idx) => acc + (ge.sameFaceFlags[idx] ? 0 : cyc.length), ge.inPlace.length)
+        : ge.affectedCount;
       const score =
         disturbedLater * 4 +
         roleRank * 8 +
-        ge.affectedCount * 3.5 +
+        effectiveAffected * 3.5 +
         c.cost * 0.5 +
         c.rawMoves.length * 0.85;
       return {
@@ -2361,19 +2370,33 @@ export function curateStages4(guideData, stageOrder, options = {}) {
       if (!cycles || cycles.length === 0) return { short: '', full: '' };
       const fmtCyc = (c) => (c.length === 2 ? c.join('↔') : c.join('→'));
       const full = cycles.map((c) => `(${fmtCyc(c)})`).join(' ');
-      const primary = cycles.find((c) => c.length >= 3) || cycles[0];
-      const short = fmtCyc(primary) + (cycles.length > 1 ? ', …' : '');
+      const ordered = cycles.slice().sort((a, b) => b.length - a.length);
+      const shown = [];
+      let totalNames = 0;
+      for (let i = 0; i < ordered.length; i++) {
+        if (shown.length >= 2 && (shown.length >= 3 || totalNames + ordered[i].length > 10)) break;
+        shown.push(ordered[i]);
+        totalNames += ordered[i].length;
+      }
+      const short =
+        (shown.length === 1 ? fmtCyc(shown[0]) : shown.map((c) => `(${fmtCyc(c)})`).join(' ')) +
+        (ordered.length > shown.length ? ' …' : '');
       return { short, full };
     };
+    const nonIdSyms = (guideData.autSymIds || [])
+      .filter((id) => id !== 0)
+      .map((id) => CUBE_SYMMETRIES_4[id])
+      .filter(Boolean);
     const seenEarlier = new Set();
     for (let sIdx = 0; sIdx < stages.length; sIdx++) {
       const stage = stages[sIdx];
       const sk = stage.stageKey;
+      const meta = stageMeta[sk];
       const setupMoves = [];
       const setupMoveDetails = [];
       let commutatorTip = null;
       if (!stage.solvedAutomatically && !stage.isCoupled && stage.movableCount >= 3 && stage.algorithms.length > 0) {
-        const isCenterStage = sk === 'centers' || stageMeta[sk]?.kind === 'center' || stageMeta[sk]?.isPureCenter;
+        const isCenterStage = sk === 'centers' || meta?.kind === 'center' || meta?.isPureCenter;
         const earlierCenters = [];
         if (!isCenterStage) {
           for (const ek of seenEarlier) {
@@ -2382,6 +2405,10 @@ export function curateStages4(guideData, stageOrder, options = {}) {
             }
           }
         }
+        const symNameMaps =
+          nonIdSyms.length > 0 && meta?.pieceCubieKeysByName
+            ? nonIdSyms.map((sym) => ({ sym, map: buildPieceNameSymMap4(meta.pieceCubieKeysByName, sym) }))
+            : [];
         const safeSetup = (c) => {
           if (!c.groupEffects[sk]?.affectedCount) return false;
           for (let i = 0; i < earlierCenters.length; i++) {
@@ -2396,15 +2423,15 @@ export function curateStages4(guideData, stageOrder, options = {}) {
           for (const n of ge.inPlace) out.push(n);
           return out;
         };
-        // Seed `reached` ONLY from clean 3-cycle/swap movers so a messy multi-cycle
-        // doesn't mask a piece that needs a real setup move to reach the 3-cycles!
+        // Seed `reached` from the #1 primary clean mover so setups always show how to
+        // transport every other movable piece into the primary workhorse alg!
         const cleanMovers = stage.algorithms.filter(
           (a) => a.tag === '3-cycle' || a.tag === 'swap' || a.tag === '2+2 swap',
         );
-        const seedAlgs = cleanMovers.length > 0 ? cleanMovers : stage.algorithms;
+        const primarySeed = cleanMovers[0] || stage.algorithms[0];
         const reached = new Set();
-        for (const a of seedAlgs) {
-          for (const n of namesOf(a.groupEffects[sk])) reached.add(n);
+        for (const n of namesOf(primarySeed.groupEffects[sk])) {
+          reached.add(n);
         }
 
         // Tier 1: ALL distinct 1-move shape-preserving setups directly from easySetupMoves
@@ -2458,21 +2485,40 @@ export function curateStages4(guideData, stageOrder, options = {}) {
         };
         propagateEasy();
 
-        // Tier 2: shortest 2..5 move bridging setups (strongly prefer 2-3 move quarter-turn triggers!)
-        const shortPool = candidates
+        // Tier 2: shortest 2..5 move bridging setups (expanded under Aut(cube) so symmetry
+        // images like D 2B' D' cover pieces missed by symmetry-deduplicated candidates!)
+        const rawShort = candidates
           .filter((c) => c.rawMoves.length >= 2 && c.rawMoves.length <= 5 && safeSetup(c))
           .sort((a, b) => a.rawMoves.length - b.rawMoves.length || a.cost - b.cost);
+        const expandedPool = [];
+        const seenPoolMove = new Set();
+        const pushPoolItem = (moveStr, len, cost, cycles) => {
+          if (seenPoolMove.has(moveStr)) return;
+          seenPoolMove.add(moveStr);
+          expandedPool.push({ moveStr, len, cost, cycles });
+        };
+        for (let i = 0; i < rawShort.length; i++) {
+          const c = rawShort[i];
+          const cycs = c.groupEffects[sk].cycles;
+          pushPoolItem(c.rawMoves.join(' '), c.rawMoves.length, c.cost, cycs);
+          for (let si = 0; si < symNameMaps.length; si++) {
+            const { sym, map } = symNameMaps[si];
+            const symMoves = applySymmetryToSequence4(c.rawMoves, sym);
+            const symCycs = cycs.map((cyc) => cyc.map((n) => map[n] || n));
+            pushPoolItem(symMoves.join(' '), symMoves.length, c.cost + 0.01, symCycs);
+          }
+        }
         const usedSetupStr = new Set(setupMoves);
-        while (reached.size < stage.movableCount && setupMoves.length < 5) {
+        while (reached.size < stage.movableCount && setupMoves.length < 6) {
           let best = null;
           let bestScore = -Infinity;
-          for (const c of shortPool) {
-            const s = c.rawMoves.join(' ');
-            if (usedSetupStr.has(s)) continue;
+          for (let i = 0; i < expandedPool.length; i++) {
+            const item = expandedPool[i];
+            if (usedSetupStr.has(item.moveStr)) continue;
             let hitsReached = false;
             let newCount = 0;
             let hasOrder3Plus = false;
-            for (const cyc of c.groupEffects[sk].cycles) {
+            for (const cyc of item.cycles) {
               if (cyc.length >= 3) hasOrder3Plus = true;
               let cycHasReached = false;
               let cycNew = 0;
@@ -2488,28 +2534,33 @@ export function curateStages4(guideData, stageOrder, options = {}) {
             if (newCount === 0) continue;
             const sc =
               (hitsReached ? 1000 : 0) -
-              c.rawMoves.length * 30 +
+              item.len * 30 +
               Math.min(newCount, 6) * 3 +
               (hasOrder3Plus ? 8 : 0);
             if (sc > bestScore) {
               bestScore = sc;
-              best = c;
+              best = item;
             }
           }
           if (!best) break;
-          const s = best.rawMoves.join(' ');
-          usedSetupStr.add(s);
-          setupMoves.push(s);
-          const sum = formatSetupSummary(best.groupEffects[sk].cycles);
-          setupMoveDetails.push({ move: s, effect: sum.short, fullEffect: sum.full, isMulti: true });
-          for (const n of namesOf(best.groupEffects[sk])) reached.add(n);
+          usedSetupStr.add(best.moveStr);
+          setupMoves.push(best.moveStr);
+          const sum = formatSetupSummary(best.cycles);
+          setupMoveDetails.push({ move: best.moveStr, effect: sum.short, fullEffect: sum.full, isMulti: true });
+          for (const cyc of best.cycles) for (const n of cyc) reached.add(n);
           propagateEasy();
         }
 
+        const tipParts = [];
         if (stage.algorithms.some((a) => a.tag !== 'coupled' && SLICE_COMM_RE_4.test(a.exprText))) {
-          commutatorTip =
-            'On [A, B] slice commutators, changing the single-slice turn (e.g. 2U ↔ 2U\' ↔ 2U2) cycles other pieces in the same slice ring.';
+          tipParts.push(
+            'On [A, B] slice commutators, changing the single-slice turn (e.g. 2U ↔ 2U\' ↔ 2U2) cycles other pieces in the same slice ring.',
+          );
         }
+        if (isCenterStage && stage.algorithms.some((a) => a.tag === '2+2 swap')) {
+          tipParts.push('On a 2+2 center swap, matching colors on one pair gives a fast 2-swap.');
+        }
+        if (tipParts.length > 0) commutatorTip = tipParts.join(' ');
       }
       stage.setupMoves = setupMoves;
       stage.setupMoveDetails = setupMoveDetails;
