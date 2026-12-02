@@ -352,6 +352,10 @@ code {
   display: block;
 }
 
+.cube-net-5-svg {
+  max-width: 410px;
+}
+
 .face-blue .face-bg,
 .face-blue .face-badge-4-bg { fill: var(--face-blue); }
 .face-grey .face-bg,
@@ -443,6 +447,18 @@ code {
 .face-label-4 {
   font-size: 10.5px;
   fill: rgba(17, 24, 39, 0.85);
+}
+
+.face-label-5 {
+  font-size: 9.5px;
+}
+
+.bond-line-5 {
+  stroke-width: 1.45;
+}
+
+.center-lock-mark-5 line {
+  stroke-width: 2;
 }
 
 .face-blue .face-label,

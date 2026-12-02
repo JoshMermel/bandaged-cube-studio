@@ -34,6 +34,24 @@ import {
   closeImpliedBonds4,
 } from '../src/4x4/symmetry4.js';
 
+import {
+  BOND_COUNT_5,
+  applySequence5,
+  bondBetweenCubies5,
+  invertSequence5,
+  isVisibleCubie5,
+  setBit5,
+  simplifySequence5,
+} from '../src/5x5/cube5.js';
+import { getCompactStateAfterMoves5, serializeCompact5 } from '../src/5x5/cubie5.js';
+import { buildGuideData5, curateStages5 } from '../src/5x5/guide5.js';
+import {
+  CUBE_SYMMETRIES_5,
+  applySymmetryToExpr5,
+  applySymmetryToSequence5,
+  closeImpliedBonds5,
+} from '../src/5x5/symmetry5.js';
+
 function makeRng(seed) {
   let s = seed >>> 0;
   return () => {
@@ -119,6 +137,7 @@ function parseDisplayedFormula(exprText, { invertSeq, movePattern }) {
 
 const MOVE_3X3_RE = /[UDFBRLMES](?:2|')?/;
 const MOVE_4X4_RE = /(?:2[UDFBRL]|[UDFBRL]w?)(?:2|')?/;
+const MOVE_5X5_RE = /(?:2[UDFBRL]|[UDFBRL]w?|[MES])(?:2|')?/;
 
 function verifyFormula3x3(exprText, expectedRawMoves, closedCube, label) {
   const parsed = parseDisplayedFormula(exprText, {
@@ -279,4 +298,96 @@ test('Randomized 4x4x4 formula-replay: every exprText, invExprText, and symmetry
   }
 
   assert.ok(verifiedCount >= 100, `Expected >= 100 verified 4x4x4 formulas, got ${verifiedCount}`);
+});
+
+function verifyFormula5x5(exprText, expectedRawMoves, closedCube, label) {
+  const parsed = parseDisplayedFormula(exprText, {
+    invertSeq: invertSequence5,
+    movePattern: MOVE_5X5_RE,
+  });
+
+  assert.equal(
+    applySequence5(closedCube, parsed),
+    closedCube,
+    `${label}: parsed "${exprText}" is not legal & shape-preserving`,
+  );
+  assert.equal(
+    serializeCompact5(getCompactStateAfterMoves5(parsed)),
+    serializeCompact5(getCompactStateAfterMoves5(expectedRawMoves)),
+    `${label}: 98-cubie state mismatch for "${exprText}" vs "${expectedRawMoves.join(' ')}"`,
+  );
+}
+
+test('Randomized 5x5x5 formula-replay: every exprText, invExprText, and symmetry image matches rawMoves', () => {
+  const rng = makeRng(5552026);
+  const bondBox5 = (xs, ys, zs) => {
+    let cube = 0n;
+    const coords = [];
+    for (const x of xs)
+      for (const y of ys)
+        for (const z of zs)
+          if (isVisibleCubie5(x, y, z)) coords.push([x, y, z]);
+    for (let i = 0; i < coords.length; i++)
+      for (let j = i + 1; j < coords.length; j++) {
+        const b = bondBetweenCubies5(coords[i], coords[j]);
+        if (b >= 0) cube = setBit5(cube, b, true);
+      }
+    return cube;
+  };
+
+  const puzzles = [
+    0x0n, // unbandaged 5x5x5 (exercises M/E/S, 2R..2B, Rw..Bw)
+    bondBox5([-2, -1], [-2, -1], [-2, -1]), // 2x2x2 Fuse
+    bondBox5([-2, -1, 0], [-2, -1, 0], [-2, -1, 0]), // 3x3x3 Fuse
+  ];
+  for (let i = 0; i < 8; i++) {
+    let c = 0n;
+    const count = 5 + Math.floor(rng() * 12);
+    for (let k = 0; k < count; k++) {
+      c = setBit5(c, Math.floor(rng() * BOND_COUNT_5), true);
+    }
+    puzzles.push(c);
+  }
+
+  let verifiedCount = 0;
+  for (let pi = 0; pi < puzzles.length; pi++) {
+    const closed = closeImpliedBonds5(puzzles[pi]);
+    const data = buildGuideData5(closed, { depth: 'fast' });
+    if (data.status !== 'ready') continue;
+
+    const stages = curateStages5(data, data.defaultStageOrder);
+    const seen = new Set();
+    const algs = [];
+    for (const st of stages) {
+      for (const a of [...st.algorithms, ...(st.extraAlgorithms || [])]) {
+        if (!seen.has(a.exprText)) {
+          seen.add(a.exprText);
+          algs.push(a);
+        }
+      }
+    }
+
+    const symIds = (data.autSymIds || []).filter((id) => id !== 0).slice(0, 3);
+    for (const alg of algs) {
+      const label = `5x5#${pi}`;
+      verifyFormula5x5(alg.exprText, alg.rawMoves, closed, `${label} fwd`);
+      verifiedCount++;
+
+      if (alg.invExprText) {
+        const invRaw = simplifySequence5(invertSequence5(alg.rawMoves));
+        verifyFormula5x5(alg.invExprText, invRaw, closed, `${label} inv`);
+        verifiedCount++;
+      }
+
+      for (const symId of symIds) {
+        const sym = CUBE_SYMMETRIES_5[symId];
+        const symExpr = applySymmetryToExpr5(alg.exprText, sym);
+        const symRaw = applySymmetryToSequence5(alg.rawMoves, sym);
+        verifyFormula5x5(symExpr, symRaw, closed, `${label} sym(${symId})`);
+        verifiedCount++;
+      }
+    }
+  }
+
+  assert.ok(verifiedCount >= 100, `Expected >= 100 verified 5x5x5 formulas, got ${verifiedCount}`);
 });

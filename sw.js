@@ -3,7 +3,7 @@
 // get the full static app (including ES modules and the Web Worker).
 
 const CACHE_PREFIX = 'bandaged-cube-studio-';
-const CACHE_NAME = `${CACHE_PREFIX}v25`;
+const CACHE_NAME = `${CACHE_PREFIX}v26`;
 const NETWORK_TIMEOUT_MS = 3500;
 
 const PRECACHE_ASSETS = [
@@ -31,6 +31,13 @@ const PRECACHE_ASSETS = [
   './src/4x4/net-ui4.js',
   './src/4x4/solver4.js',
   './src/4x4/symmetry4.js',
+  './src/5x5/cube5.js',
+  './src/5x5/cube3d5.js',
+  './src/5x5/cubie5.js',
+  './src/5x5/guide5.js',
+  './src/5x5/net-ui5.js',
+  './src/5x5/solver5.js',
+  './src/5x5/symmetry5.js',
 ];
 
 self.addEventListener('install', (event) => {

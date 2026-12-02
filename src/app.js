@@ -1,4 +1,4 @@
-// Application controller for Bandaged Cube Studio (3x3x3 and 4x4x4).
+// Application controller for Bandaged Cube Studio (3x3x3, 4x4x4, and 5x5x5).
 // Shared solved puzzle at the top feeds both:
 //   1. Restore Shape (cubeshape shortest-path solver + 3D step player)
 //   2. Solving Guide (auto-synthesized, stage-ordered structured sequences)
@@ -59,6 +59,34 @@ import {
   buildPieceNameSymMap4,
   describeCubeSymmetries4,
 } from './4x4/symmetry4.js';
+
+import {
+  doTurn5,
+  formatCubeHex5,
+  getUnblockedCuts5,
+  invertSequence5,
+  parseCubeHex5,
+  popcount5,
+  simplifySequence5,
+  twizzleUrl5,
+} from './5x5/cube5.js';
+import {
+  Cube3DPlayer5,
+  attachDraggableCube3D5,
+  createSolvedFullState5,
+  getFullStateAfterMoves5,
+} from './5x5/cube3d5.js';
+import { conjugateFullState5 } from './5x5/cubie5.js';
+import { curateStages5, formatStageHeadline5 } from './5x5/guide5.js';
+import { CubeNet5 } from './5x5/net-ui5.js';
+import { analyzeShapespace5 } from './5x5/solver5.js';
+import {
+  CUBE_SYMMETRIES_5,
+  applySymmetryToExpr5,
+  applySymmetryToSequence5,
+  buildPieceNameSymMap5,
+  describeCubeSymmetries5,
+} from './5x5/symmetry5.js';
 
 const EXPLORER_MAX_STATES = 500;
 
@@ -129,6 +157,39 @@ const PUZZLES = {
     describeCubeSymmetries: describeCubeSymmetries4,
     curateStages: curateStages4,
     formatStageHeadline: formatStageHeadline4,
+  },
+  '5x5': {
+    id: '5x5',
+    totalCuts: 12,
+    cutUnit: 'cuts',
+    scrambleSteps: 8,
+    setupHint:
+      'Click or drag across seams on the 5×5 net to bandage adjacent pieces, or paste a 192-bit hex code. Both tools below automatically use this solved shape.',
+    footerNotationHtml:
+      'Notation: <code>Rw/Lw/Uw/Dw/Fw/Bw</code> = 2-layer wide turns, <code>2R/2L/2U/2D/2F/2B</code> = inner single slices, <code>M/E/S</code> = middle slices, <code>[A, B]</code> = <code>A B A\' B\'</code>, <code>[A : B]</code> = <code>A B A\'</code>, <code>(A) × k</code> = repeat <code>k</code> times.',
+    doTurn: doTurn5,
+    formatCubeHex: formatCubeHex5,
+    parseCubeHex: parseCubeHex5,
+    popcount: popcount5,
+    getUnblockedList: getUnblockedCuts5,
+    invertSequence: invertSequence5,
+    simplifySequence: simplifySequence5,
+    twizzleUrl: twizzleUrl5,
+    explorerUrl: null,
+    analyzeShapespace: (s) => analyzeShapespace5(s, { maxNodes: EXPLORER_MAX_STATES }),
+    createNet: (el, opts) => new CubeNet5(el, opts),
+    createPlayer: (canvas, opts) => new Cube3DPlayer5(canvas, opts),
+    attachDraggable3D: attachDraggableCube3D5,
+    createSolvedState: createSolvedFullState5,
+    getStateAfterMoves: getFullStateAfterMoves5,
+    conjugateCubeState: conjugateFullState5,
+    symmetries: CUBE_SYMMETRIES_5,
+    applySymmetryToSequence: applySymmetryToSequence5,
+    applySymmetryToExpr: applySymmetryToExpr5,
+    buildPieceNameSymMap: buildPieceNameSymMap5,
+    describeCubeSymmetries: describeCubeSymmetries5,
+    curateStages: curateStages5,
+    formatStageHeadline: formatStageHeadline5,
   },
 };
 
@@ -237,6 +298,9 @@ function createCubeEditor({
   }
 
   function mountPuzzle(nextPuzzle, nextState) {
+    if (net && typeof net.destroy === 'function') {
+      net.destroy();
+    }
     P = nextPuzzle;
     undoStack.length = 0;
     lastState = nextState;
@@ -469,7 +533,13 @@ function createPlayerUI({
 
 function readUrlState() {
   const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-  const puzzleId = params.get('p') === '4' || params.get('p') === '4x4' ? '4x4' : '3x3';
+  const pVal = params.get('p');
+  const puzzleId =
+    pVal === '5' || pVal === '5x5'
+      ? '5x5'
+      : pVal === '4' || pVal === '4x4'
+        ? '4x4'
+        : '3x3';
   const P = PUZZLES[puzzleId];
   const solved = P.parseCubeHex(params.get('s') || '') ?? 0n;
   const scrambled = P.parseCubeHex(params.get('c') || '') ?? null;
@@ -485,6 +555,7 @@ function writeUrlState({ puzzleId, tab, solved, scrambled }) {
   const P = PUZZLES[puzzleId];
   const params = new URLSearchParams();
   if (puzzleId === '4x4') params.set('p', '4');
+  else if (puzzleId === '5x5') params.set('p', '5');
   params.set('tab', tab);
   if (solved !== 0n) params.set('s', P.formatCubeHex(solved));
   if (scrambled !== solved) {
@@ -513,11 +584,16 @@ document.addEventListener('DOMContentLoaded', () => {
       solved: activePuzzleId === '4x4' ? initial.solved : 0n,
       scrambled: activePuzzleId === '4x4' ? (initial.scrambled ?? initial.solved) : 0n,
     },
+    '5x5': {
+      solved: activePuzzleId === '5x5' ? initial.solved : 0n,
+      scrambled: activePuzzleId === '5x5' ? (initial.scrambled ?? initial.solved) : 0n,
+    },
   };
 
   // --- Puzzle Switcher Controls ---
   const puzzleBtn3 = document.getElementById('puzzle-btn-3x3');
   const puzzleBtn4 = document.getElementById('puzzle-btn-4x4');
+  const puzzleBtn5 = document.getElementById('puzzle-btn-5x5');
   const setupHintEl = document.getElementById('setup-hint');
   const footerNotationEl = document.getElementById('footer-notation');
   const csCanvasEl = document.getElementById('cs-canvas');
@@ -560,10 +636,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     solved3dHost.replaceChildren();
     const canvas = document.createElement('canvas');
-    const is4 = activePuzzleId === '4x4';
+    const isBig = activePuzzleId !== '3x3';
     P.attachDraggable3D(canvas, P.createSolvedState(), state, {
-      width: is4 ? 224 : 176,
-      height: is4 ? 192 : 152,
+      width: isBig ? 224 : 176,
+      height: isBig ? 192 : 152,
       dimUntouched: false,
     });
     solved3dHost.appendChild(canvas);
@@ -848,7 +924,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    const useProgressive = puzzleAtStart === '4x4';
+    const useProgressive = puzzleAtStart === '4x4' || puzzleAtStart === '5x5';
     guideCancelBtn.hidden = false;
     guideCubeBuildingFor = cube;
     guidePuzzleBuildingFor = puzzleAtStart;
@@ -1037,11 +1113,11 @@ document.addEventListener('DOMContentLoaded', () => {
         ul.className = 'guide-alg-list';
 
         const buildAlgItem = (alg, isExtra = false) => {
-          const is4 = activePuzzleId === '4x4';
+          const isBig = activePuzzleId !== '3x3';
           const li = document.createElement('li');
           li.className =
             'guide-alg-item' +
-            (is4 ? ' is-4x4' : '') +
+            (isBig ? ' is-4x4' : '') +
             (isExtra ? ' is-extra-alg' : '');
 
           const col3d = document.createElement('div');
@@ -1067,8 +1143,8 @@ document.addEventListener('DOMContentLoaded', () => {
             return keys.size > 0 ? keys : null;
           };
           const preview3d = P.attachDraggable3D(canvas, postState, cube, {
-            width: is4 ? 196 : 146,
-            height: is4 ? 168 : 124,
+            width: isBig ? 196 : 146,
+            height: isBig ? 168 : 124,
             dimUntouched: true,
             highlightHomeKeys: buildHighlightKeys(null),
           });
@@ -1440,12 +1516,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // --- Puzzle Switcher Handler ---
   function syncPuzzleChrome() {
+    const is3 = activePuzzleId === '3x3';
     const is4 = activePuzzleId === '4x4';
-    puzzleBtn3.classList.toggle('is-active', !is4);
-    puzzleBtn3.setAttribute('aria-pressed', String(!is4));
+    const is5 = activePuzzleId === '5x5';
+    puzzleBtn3.classList.toggle('is-active', is3);
+    puzzleBtn3.setAttribute('aria-pressed', String(is3));
     puzzleBtn4.classList.toggle('is-active', is4);
     puzzleBtn4.setAttribute('aria-pressed', String(is4));
-    csCanvasEl.classList.toggle('is-4x4', is4);
+    if (puzzleBtn5) {
+      puzzleBtn5.classList.toggle('is-active', is5);
+      puzzleBtn5.setAttribute('aria-pressed', String(is5));
+    }
+    csCanvasEl.classList.toggle('is-4x4', !is3);
     setupHintEl.textContent = P.setupHint;
     footerNotationEl.innerHTML = P.footerNotationHtml;
   }
@@ -1488,6 +1570,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   puzzleBtn3.addEventListener('click', () => switchPuzzle('3x3'));
   puzzleBtn4.addEventListener('click', () => switchPuzzle('4x4'));
+  if (puzzleBtn5) puzzleBtn5.addEventListener('click', () => switchPuzzle('5x5'));
 
   // --- Tabs ---
   const tabRestore = document.getElementById('tab-restore');
