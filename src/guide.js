@@ -1562,13 +1562,14 @@ export function buildGuideData(inputCube, options = {}) {
 
   // Fold any group with 0 movable pieces into the fixed/locked note instead of
   // rendering an empty numbered solving stage.
-  const empiricallyFixedBlocks = [...decomp.fixedBlocks];
+  const immovableBlocks = [...decomp.fixedBlocks];
+  const fixedInSolvedBlocks = [];
   const activeGroups = [];
   for (const info of groupInfoMap.values()) {
     if (info.movablePieces.length === 0) {
       if (info.kind === 'block') {
         for (const p of info.allPieces) {
-          empiricallyFixedBlocks.push({
+          fixedInSolvedBlocks.push({
             shape: p.shape,
             size: p.size,
             label: `${p.shape} (${p.name})`,
@@ -1578,7 +1579,7 @@ export function buildGuideData(inputCube, options = {}) {
       } else {
         const names = info.allPieces.map((p) => p.name).join(', ');
         const noun = info.allPieces.length === 1 ? info.singularLabel : info.pluralLabel;
-        empiricallyFixedBlocks.push({
+        fixedInSolvedBlocks.push({
           shape: '1×1×1',
           size: 1,
           label: `${info.allPieces.length} ${noun} (${names})`,
@@ -1589,6 +1590,7 @@ export function buildGuideData(inputCube, options = {}) {
     }
     activeGroups.push(info);
   }
+  const empiricallyFixedBlocks = [...immovableBlocks, ...fixedInSolvedBlocks];
 
   // Default solve order: movable blocks (largest first) -> free corners -> free edges
   activeGroups.sort((a, b) => {
@@ -2163,6 +2165,8 @@ export function buildGuideData(inputCube, options = {}) {
     depth,
     cubeHex: '0x' + cube.toString(16),
     fixedBlockLabels: empiricallyFixedBlocks.map((b) => b.label),
+    immovableBlockLabels: immovableBlocks.map((b) => b.label),
+    fixedInSolvedLabels: fixedInSolvedBlocks.map((b) => b.label),
     stageMeta,
     stageFaceletSlots,
     autSymIds,

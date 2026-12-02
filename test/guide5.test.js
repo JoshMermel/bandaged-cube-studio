@@ -6,8 +6,10 @@ import {
   applySequence5,
   bondBetweenCubies5,
   doTurn5,
+  formatTwizzleAlg5,
   getUnblockedCuts5,
   isVisibleCubie5,
+  oppositeTurn5,
   setBit5,
 } from '../src/5x5/cube5.js';
 import {
@@ -543,5 +545,29 @@ test('Adversarial 5x5x5 regressions: auto-solved stages, monochrome center bars,
     const xc22 = pa22.byGroup.get('xcenters');
     assert.equal(xc22.cycles.length, 2);
     assert.equal(xc22.affectedCount, 4);
+  }
+
+  // 6. 5x5x5 power factoring never emits unfactored `(X ... X') × k` and twizzleUrl5 formats × / :
+  {
+    assert.equal(formatTwizzleAlg5('[U2 : (R2 F2) × 3]'), '[U2: (R2 F2)3]');
+    const cube = bondBox([-2, -1], [-2, -1], [-2, -1]); // 2x2x2 DBL block on 5x5x5
+    const data = buildGuideData5(cube, { depth: 'fast' });
+    assert.equal(data.status, 'ready');
+    assert.ok(Array.isArray(data.immovableBlockLabels));
+    assert.ok(Array.isArray(data.fixedInSolvedLabels));
+    const powerRe = /\(([^()[\]]+)\)\s*×\s*\d+/g;
+    for (const c of data.candidates) {
+      let m;
+      while ((m = powerRe.exec(c.exprText)) !== null) {
+        const toks = m[1].trim().split(/\s+/);
+        if (toks.length >= 3) {
+          assert.notEqual(
+            toks[0],
+            oppositeTurn5(toks[toks.length - 1]),
+            `5x5x5 unfactored conjugate inside power: "${c.exprText}"`,
+          );
+        }
+      }
+    }
   }
 });

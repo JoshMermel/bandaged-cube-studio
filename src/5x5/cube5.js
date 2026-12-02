@@ -599,8 +599,13 @@ export function parseCubeHex5(str) {
   }
 }
 
+export function formatTwizzleAlg5(movesOrExpr) {
+  const raw = Array.isArray(movesOrExpr) ? movesOrExpr.join(' ') : String(movesOrExpr || '');
+  return raw.replace(/\)\s*×\s*(\d+)/g, ')$1').replace(/\s+:\s+/g, ': ');
+}
+
 export function twizzleUrl5(movesOrExpr) {
-  const alg = Array.isArray(movesOrExpr) ? movesOrExpr.join(' ') : String(movesOrExpr || '');
+  const alg = formatTwizzleAlg5(movesOrExpr);
   return `https://alpha.twizzle.net/explore/?puzzle=5x5x5&alg=${encodeURIComponent(alg)}`;
 }
 

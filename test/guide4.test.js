@@ -9,6 +9,7 @@ import {
   canDoTurn4,
   doTurn4,
   isVisibleCubie4,
+  oppositeTurn4,
   popcount4,
   setBit4,
 } from '../src/4x4/cube4.js';
@@ -17,6 +18,7 @@ import {
   buildGuideData4,
   curateStages4,
   decomposeBandagedPieces4,
+  formatStageHeadline4,
 } from '../src/4x4/guide4.js';
 import { getCompactStateAfterMoves4 } from '../src/4x4/cubie4.js';
 import { analyzeShapespace4, findShortestPath4 } from '../src/4x4/solver4.js';
@@ -276,4 +278,84 @@ test('Ai Cube (four tetrahedral 2x2x2 blocks) matches exact shapespace, exact gr
       assert.equal(s.trueGroupIndex, 1n, `Ai Cube stage ${s.stageKey} had trueGroupIndex ${s.trueGroupIndex}`);
     }
   }
+});
+
+test('4x4x4 usability audit regressions: conjugate power factoring, center ranking, self-inverse flips, arrows, and fixed labels', () => {
+  const cube = 0x80000800000013000000013013n; // 2x2x2 DBL + 2x1x1 UF + 2x1x1 U-r
+  const guide = buildGuideData4(cube, { depth: 'deep' });
+  assert.equal(guide.status, 'ready');
+
+  // 1. Immovable vs fixed-in-solved-shape separation
+  assert.ok(
+    guide.immovableBlockLabels.some((l) => l.includes('2×2×2') && l.includes('DBL')),
+    `Expected DBL 2x2x2 in immovableBlockLabels: ${guide.immovableBlockLabels}`,
+  );
+  assert.ok(
+    !guide.immovableBlockLabels.some((l) => l.includes('U-r')),
+    `Movable U-r block must not be marked immovable: ${guide.immovableBlockLabels}`,
+  );
+  assert.ok(
+    guide.fixedInSolvedLabels.some((l) => l.includes('2×1×1') && l.includes('U-r')),
+    `Expected U-r 2x1x1 in fixedInSolvedLabels: ${guide.fixedInSolvedLabels}`,
+  );
+
+  // 2. Default order picks clean Cage order (corners -> wings -> centers), index 1, short algs
+  assert.deepEqual(guide.defaultStageOrder, ['block:2×1×1:0C2W0M', 'corners', 'wings', 'centers']);
+  const stages = curateStages4(guide, guide.defaultStageOrder);
+  assertEveryStageAlgIsLegalAndPreservesEarlier(cube, stages);
+  for (const s of stages) {
+    assert.equal(s.isCoupled, false);
+    assert.equal(s.bsgsMissing, 0);
+    assert.equal(s.trueGroupIndex, 1n);
+  }
+
+  // 3. Stage 1 order-2 2x1x1 UF flip is detected as self-inverse
+  const blockStage = stages[0];
+  assert.equal(blockStage.algorithms.length, 1);
+  assert.equal(blockStage.algorithms[0].isSelfInverse, true);
+
+  // 4. Centers stage ranks 12-move 3-cycle commutator first (not a 16m power loop or 36m double-5-cycle)
+  const centerStage = stages.find((s) => s.stageKey === 'centers');
+  assert.ok(centerStage);
+  assert.equal(centerStage.algorithms[0].tag, '3-cycle');
+  assert.ok(
+    centerStage.algorithms[0].rawMoves.length <= 12,
+    `Expected <=12m center 3-cycle first, got ${centerStage.algorithms[0].rawMoves.length}m (${centerStage.algorithms[0].exprText})`,
+  );
+  for (const alg of centerStage.algorithms) {
+    assert.ok(
+      alg.rawMoves.length <= 16,
+      `Unexpected bloated center alg ${alg.rawMoves.length}m: ${alg.exprText}`,
+    );
+  }
+
+  // 5. No candidate uses an unfactored boundary-cancelling power `(X ... X') × k`
+  const powerRe = /\(([^()[\]]+)\)\s*×\s*\d+/g;
+  for (const c of guide.candidates) {
+    let m;
+    while ((m = powerRe.exec(c.exprText)) !== null) {
+      const toks = m[1].trim().split(/\s+/);
+      if (toks.length >= 3) {
+        assert.notEqual(
+          toks[0],
+          oppositeTurn4(toks[toks.length - 1]),
+          `Unfactored conjugate inside power: "${c.exprText}"`,
+        );
+      }
+    }
+  }
+
+  // 6. Headlines include piece noun on 2+2 swaps and use ↔ for 2-cycles in multi-cycle headlines
+  const cornerMeta = guide.stageMeta.corners;
+  const swap22 = formatStageHeadline4(
+    { kind: 'corner', cycles: [['UBL', 'DBR'], ['UFL', 'DFR']], inPlace: [], affectedCount: 4 },
+    cornerMeta,
+  );
+  assert.equal(swap22, 'Swaps unbandaged corners UBL ↔ DBR and UFL ↔ DFR');
+
+  const mixed = formatStageHeadline4(
+    { kind: 'wing', cycles: [['FLd', 'DBr', 'FRu'], ['UBl', 'URf']], inPlace: [], affectedCount: 5 },
+    guide.stageMeta.wings,
+  );
+  assert.equal(mixed, 'Cycles unbandaged wings (FLd → DBr → FRu) (UBl ↔ URf)');
 });
