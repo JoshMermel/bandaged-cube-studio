@@ -1062,10 +1062,23 @@ export function createStageBSGS(n, fixedBase = null) {
   const siftB = new Uint8Array(n);
   const schBuf = new Uint8Array(n);
 
+  // Support bitmasks: 32-bit word chunks covering up to n points (3 words for n = 72)
+  const maskWords = Math.ceil(n / 32);
+  const computeMask = (p) => {
+    const m = new Int32Array(maskWords);
+    for (let i = 0; i < n; i++) {
+      if (p[i] !== i) m[i >> 5] |= 1 << (i & 31);
+    }
+    return m;
+  };
+  const idMask = new Int32Array(maskWords);
+
   const base = [];
   const gens = [];
+  const genMasks = [];
   const trans = [];
   const transInv = [];
+  const transMasks = [];
   const orbitPts = [];
   const checkedGens = [];
 
@@ -1074,12 +1087,16 @@ export function createStageBSGS(n, fixedBase = null) {
       const pt = fixedBase[lvl];
       base.push(pt);
       gens.push([]);
+      genMasks.push([]);
       const tr = new Array(n).fill(null);
       const trInv = new Array(n).fill(null);
+      const trM = new Array(n).fill(null);
       tr[pt] = id;
       trInv[pt] = id;
+      trM[pt] = idMask;
       trans.push(tr);
       transInv.push(trInv);
+      transMasks.push(trM);
       orbitPts.push([pt]);
       checkedGens.push(new Int32Array(n));
     }
@@ -1088,6 +1105,7 @@ export function createStageBSGS(n, fixedBase = null) {
   const extendOrbit = (lvl, newGen) => {
     const tr = trans[lvl];
     const trInv = transInv[lvl];
+    const trM = transMasks[lvl];
     const pts = orbitPts[lvl];
     const queue = [];
     const oldLen = pts.length;
@@ -1098,6 +1116,7 @@ export function createStageBSGS(n, fixedBase = null) {
         const prod = mulAlloc(tr[pt], newGen);
         tr[img] = prod;
         trInv[img] = invAlloc(prod);
+        trM[img] = computeMask(prod);
         pts.push(img);
         queue.push(img);
       }
@@ -1113,6 +1132,7 @@ export function createStageBSGS(n, fixedBase = null) {
           const prod = mulAlloc(u, g);
           tr[img] = prod;
           trInv[img] = invAlloc(prod);
+          trM[img] = computeMask(prod);
           pts.push(img);
           queue.push(img);
         }
@@ -1125,7 +1145,10 @@ export function createStageBSGS(n, fixedBase = null) {
     let next = siftB;
     cur.set(perm);
     for (let lvl = 0; lvl < base.length; lvl++) {
-      const uInv = transInv[lvl][cur[base[lvl]]];
+      const bPt = base[lvl];
+      const img = cur[bPt];
+      if (img === bPt) continue;
+      const uInv = transInv[lvl][img];
       if (!uInv) return { rem: cur, dropLvl: lvl };
       for (let i = 0; i < n; i++) next[i] = uInv[cur[i]];
       const tmp = cur;
@@ -1138,6 +1161,7 @@ export function createStageBSGS(n, fixedBase = null) {
   const insertGen = (lvl, gView) => {
     if (isId(gView)) return false;
     const g = gView.slice();
+    const gMask = computeMask(g);
     if (lvl === base.length) {
       let moved = -1;
       for (let i = 0; i < n; i++) {
@@ -1148,17 +1172,22 @@ export function createStageBSGS(n, fixedBase = null) {
       }
       base.push(moved);
       gens.push([]);
+      genMasks.push([]);
       const tr = new Array(n).fill(null);
       const trInv = new Array(n).fill(null);
+      const trM = new Array(n).fill(null);
       tr[moved] = id;
       trInv[moved] = id;
+      trM[moved] = idMask;
       trans.push(tr);
       transInv.push(trInv);
+      transMasks.push(trM);
       orbitPts.push([moved]);
       checkedGens.push(new Int32Array(n));
     }
     for (let k = 0; k <= lvl; k++) {
       gens[k].push(g);
+      genMasks[k].push(gMask);
       extendOrbit(k, g);
     }
     return true;
@@ -1169,20 +1198,36 @@ export function createStageBSGS(n, fixedBase = null) {
     while (changed) {
       changed = false;
       for (let lvl = base.length - 1; lvl >= 0; lvl--) {
+        const bPt = base[lvl];
         const pts = orbitPts[lvl];
         const tr = trans[lvl];
         const trInv = transInv[lvl];
+        const trM = transMasks[lvl];
         const gList = gens[lvl];
+        const gMList = genMasks[lvl];
         const chk = checkedGens[lvl];
         for (let t = 0; t < pts.length; t++) {
           const pt = pts[t];
           const u = tr[pt];
+          const um = trM[pt];
+          const isBasePt = pt === bPt;
           const startGi = chk[pt];
           const endGi = gList.length;
           if (startGi >= endGi) continue;
           for (let gi = startGi; gi < endGi; gi++) {
             chk[pt] = gi + 1;
             const g = gList[gi];
+            if (isBasePt) {
+              // u === id: if g fixes bPt, schBuf = g ∈ G^(lvl+1), already sifts to id!
+              if (g[pt] === pt) continue;
+            } else {
+              // Exact disjoint-support short-circuit:
+              // supp(u) ∩ supp(g) = ∅ => u*g*u^-1 = g ∈ G^(lvl+1)
+              const gm = gMList[gi];
+              let overlap = 0;
+              for (let w = 0; w < maskWords; w++) overlap |= um[w] & gm[w];
+              if (overlap === 0) continue;
+            }
             const repInv = trInv[g[pt]];
             let nonId = false;
             for (let i = 0; i < n; i++) {
@@ -1208,14 +1253,20 @@ export function createStageBSGS(n, fixedBase = null) {
   return {
     addGenerators(rawGens) {
       let added = false;
+      let pending = 0;
       for (let i = 0; i < rawGens.length; i++) {
         const { rem, dropLvl } = siftInPlace(rawGens[i]);
         if (!isId(rem)) {
           insertGen(dropLvl, rem);
           added = true;
+          pending++;
+          if (pending >= 3) {
+            close();
+            pending = 0;
+          }
         }
       }
-      if (added) close();
+      if (pending > 0) close();
       return added;
     },
     contains(perm) {
@@ -1234,23 +1285,24 @@ export function createStageBSGS(n, fixedBase = null) {
 
 /**
  * Build the transposition generators of the indistinguishable center subgroup
- * K <= (S_4)^6 for a given 4x4x4 decomposition, grouped by `(piece.groupKey, face)`
- * so K factors as an exact direct product across stages (free centers only permute
- * with same-face free centers; pure-center blocks only permute/rotate within their
- * own groupKey and face).
+ * K_orbit <= (S_4)^6 for a given 4x4x4 decomposition, grouped by
+ * `(piece.groupKey, face, G-orbit)` so K factors as an exact direct product
+ * across stages and never introduces phantom transpositions between disjoint G-orbits.
  */
-function buildIndistCenterGens72(decomp) {
+function buildIndistCenterGens72(decomp, orbitRoot = null) {
   const byGroupFace = new Map();
   for (let ci = 0; ci < CUBIE_COUNT_4; ci++) {
     if (decomp.freeCenterFlags[ci] !== 1) continue;
     const p = decomp.pieceByCubieIdx[ci];
-    const key = `${p ? p.groupKey : 'centers'}:${CENTER_HOME_FACE_4[ci]}`;
+    const pt = CENTER_TO_PT72[ci];
+    const orb = orbitRoot ? orbitRoot[pt] : 0;
+    const key = `${p ? p.groupKey : 'centers'}:${CENTER_HOME_FACE_4[ci]}:${orb}`;
     let list = byGroupFace.get(key);
     if (!list) {
       list = [];
       byGroupFace.set(key, list);
     }
-    list.push(CENTER_TO_PT72[ci]);
+    list.push(pt);
   }
   const gens = [];
   for (const pts of byGroupFace.values()) {
@@ -1276,10 +1328,10 @@ const CUBIE_TO_PTS72 = Array.from({ length: CUBIE_COUNT_4 }, (_, ci) => {
   return out;
 });
 
-function buildStagePoints72(decomp) {
+function buildStagePoints72(decomp, orbitRoot = null) {
   const byStage = {};
   const indistOrderByStage = {};
-  const stageFaceCounts = new Map();
+  const stageFaceOrbitCounts = new Map();
   for (let i = 0; i < decomp.pieces.length; i++) {
     const p = decomp.pieces[i];
     const gk = p.groupKey;
@@ -1289,19 +1341,20 @@ function buildStagePoints72(decomp) {
       const pts = CUBIE_TO_PTS72[ci];
       for (let k = 0; k < pts.length; k++) byStage[gk].push(pts[k]);
       if (decomp.freeCenterFlags[ci] === 1) {
-        const key = `${gk}:${CENTER_HOME_FACE_4[ci]}`;
-        stageFaceCounts.set(key, (stageFaceCounts.get(key) || 0) + 1);
+        const orb = orbitRoot ? orbitRoot[CENTER_TO_PT72[ci]] : 0;
+        const key = `${gk}:${CENTER_HOME_FACE_4[ci]}:${orb}`;
+        stageFaceOrbitCounts.set(key, (stageFaceOrbitCounts.get(key) || 0) + 1);
       }
     }
   }
   const fact = [1n, 1n, 2n, 6n, 24n];
-  for (const gk of Object.keys(byStage)) {
-    let ord = 1n;
-    for (let f = 0; f < 6; f++) {
-      const cnt = stageFaceCounts.get(`${gk}:${f}`) || 0;
-      if (cnt > 1) ord *= fact[cnt];
+  for (const gk of Object.keys(byStage)) indistOrderByStage[gk] = 1n;
+  for (const [key, cnt] of stageFaceOrbitCounts.entries()) {
+    if (cnt <= 1) continue;
+    const gk = key.slice(0, key.lastIndexOf(':', key.lastIndexOf(':') - 1));
+    if (indistOrderByStage[gk] !== undefined) {
+      indistOrderByStage[gk] *= fact[cnt];
     }
-    indistOrderByStage[gk] = ord;
   }
   return { byStage, indistOrderByStage };
 }
@@ -1627,7 +1680,10 @@ export function curateStages4(guideData, stageOrder, options = {}) {
           indistCenterGens &&
           guideData.decomp
         ) {
-          const { byStage, indistOrderByStage } = buildStagePoints72(guideData.decomp);
+          const { byStage, indistOrderByStage } = buildStagePoints72(
+            guideData.decomp,
+            guideData.orbitRoot || null,
+          );
           const baseOrder = [];
           const seenPts = new Uint8Array(72);
           const pushStagePts = (gk) => {
@@ -2117,11 +2173,42 @@ export function buildGuideData4(inputCube, options = {}) {
     }
   }
 
-  // Pass 1b: BSGS generator-spanning pass over ALL harvested loops.
-  // Guarantees <basePool, K> === <harvested, K> (exact index 1 against all harvested
-  // loops) so longer random-walk generators for corner twists, parity, or block
-  // orientations are never truncated out of basePool!
-  const indistCenterGens = buildIndistCenterGens72(decomp);
+  // Pass 1b: Compute exact 72-point G-orbits (closed under Aut(cube) conjugation of G!)
+  // so K_orbit only swaps indistinguishable centers that actually share a G-orbit,
+  // then run BSGS generator-spanning pass over ALL harvested loops.
+  const auts = getShapeAutomorphisms4(cube);
+  const autSymIds = auts.map((s) => s.id);
+  const harvestedPerms = new Array(harvested.length);
+  for (let i = 0; i < harvested.length; i++) {
+    harvestedPerms[i] = compactStateToPerm72(harvested[i].state);
+  }
+  const orbParent = new Int32Array(72);
+  for (let i = 0; i < 72; i++) orbParent[i] = i;
+  const orbFind = (x) => {
+    while (orbParent[x] !== x) {
+      orbParent[x] = orbParent[orbParent[x]];
+      x = orbParent[x];
+    }
+    return x;
+  };
+  const orbUnion = (a, b) => {
+    const ra = orbFind(a);
+    const rb = orbFind(b);
+    if (ra !== rb) orbParent[rb] = ra;
+  };
+  for (let pi = 0; pi < harvestedPerms.length; pi++) {
+    const perm = harvestedPerms[pi];
+    for (let si = 0; si < autSymIds.length; si++) {
+      const map = SYM_PERM72[autSymIds[si]].p;
+      for (let i = 0; i < 72; i++) {
+        if (perm[i] !== i) orbUnion(map[i], map[perm[i]]);
+      }
+    }
+  }
+  const orbitRoot = new Uint8Array(72);
+  for (let i = 0; i < 72; i++) orbitRoot[i] = orbFind(i);
+
+  const indistCenterGens = buildIndistCenterGens72(decomp, orbitRoot);
   const fullBSGS = createStageBSGS(72);
   fullBSGS.addGenerators(indistCenterGens);
   const seedPerms = [];
@@ -2132,11 +2219,20 @@ export function buildGuideData4(inputCube, options = {}) {
   for (let i = 0; i < harvested.length; i++) {
     const h = harvested[i];
     if (selectedSet.has(h)) continue;
-    const p72 = compactStateToPerm72(h.state);
+    const p72 = harvestedPerms[i];
     if (!fullBSGS.contains(p72)) {
       fullBSGS.addGenerators([p72]);
       addToPool(h);
     }
+  }
+  if (autSymIds.length > 1) {
+    const symExp = createPerm72Expander(autSymIds, []);
+    const symExtras = [];
+    for (let i = 0; i < selected.length; i++) {
+      const ex = symExp(compactStateToPerm72(selected[i].state));
+      for (let j = 1; j < ex.length; j++) symExtras.push(ex[j]);
+    }
+    if (symExtras.length > 0) fullBSGS.addGenerators(symExtras);
   }
   const essentialCount = selected.length;
 
@@ -2515,7 +2611,6 @@ export function buildGuideData4(inputCube, options = {}) {
       detail: 'Deduplicating & verifying 4×4×4 sequences…',
     });
   }
-  const auts = getShapeAutomorphisms4(cube);
   const sortedEntries = Array.from(bestByVisible.values());
   for (let i = 0; i < sortedEntries.length; i++) {
     for (const g of sortedEntries[i].pa.byGroup.values()) {
@@ -2799,9 +2894,7 @@ export function buildGuideData4(inputCube, options = {}) {
     return candObj;
   });
 
-  const autSymIds = auts.map((s) => s.id);
-
-  // Reuse the exact TRUE reachable group order (modulo K = indistCenterGens) computed
+  // Reuse the exact TRUE reachable group order (modulo K_orbit = indistCenterGens) computed
   // across all harvested base loops during Pass 1b so curateStages4 certifies index = 1n!
   if (onProgress) {
     onProgress({
@@ -2828,6 +2921,7 @@ export function buildGuideData4(inputCube, options = {}) {
     autSymIds,
     easySetupMoves,
     indistCenterGens,
+    orbitRoot,
     fullGroupOrder,
     visibleGroupOrder: indistCenterOrder > 0n ? fullGroupOrder / indistCenterOrder : fullGroupOrder,
     baseLoopCount: basePool.length,
