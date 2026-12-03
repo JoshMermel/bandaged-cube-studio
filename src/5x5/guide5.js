@@ -2593,6 +2593,8 @@ export function buildGuideData5(inputCube, options = {}) {
     return path;
   };
 
+  let extStartDepth = budget.bfsDepth;
+  const extFrontier = [];
   for (let d = 0; d < budget.bfsDepth && frontier.length > 0; d++) {
     const next = [];
     for (let fi = 0; fi < frontier.length; fi++) {
@@ -2600,6 +2602,7 @@ export function buildGuideData5(inputCube, options = {}) {
       const info = visitedShapes.get(s);
       const forbidden = info.move ? CANONICAL_FORBIDDEN_AFTER_5[info.move.replace(/[2']$/, '')] : null;
       const pathSoFar = d === 0 ? [] : null;
+      let parentCapped = false;
 
       // Unlock hidden inner slices (2R..2B) that become free after a short setup!
       if (d > 0 && d <= 3) {
@@ -2638,6 +2641,11 @@ export function buildGuideData5(inputCube, options = {}) {
               next.push(ns);
             } else {
               fullyExplored = false;
+              if (!parentCapped) {
+                extFrontier.push(s);
+                if (d < extStartDepth) extStartDepth = d;
+                parentCapped = true;
+              }
             }
           } else if ((d < 3 || harvested.length < 32) && harvested.length < budget.basePoolLimit * 2) {
             // Re-converged path creates a valid loop via target inverse!
@@ -2653,10 +2661,13 @@ export function buildGuideData5(inputCube, options = {}) {
 
   // 1c-ext. High-diameter narrow corridor fallback: if few loops were found within
   // the standard BFS budget, continue expanding frontier to catch deeper cycles!
-  if (harvested.length < 12 && frontier.length > 0) {
-    const extMaxShapes = isDeep ? 6000 : 2500;
-    const extMaxDepth = isDeep ? 10 : 8;
-    for (let d = budget.bfsDepth; d < extMaxDepth && frontier.length > 0 && harvested.length < 24; d++) {
+  if (harvested.length < 12 && (frontier.length > 0 || extFrontier.length > 0)) {
+    if (extFrontier.length > 0) {
+      frontier = frontier.length > 0 ? [...extFrontier, ...frontier] : extFrontier;
+    }
+    const extMaxShapes = isDeep ? 15000 : 2500;
+    const extMaxDepth = isDeep ? 12 : 8;
+    for (let d = extStartDepth; d < extMaxDepth && frontier.length > 0 && harvested.length < 24; d++) {
       const next = [];
       for (let fi = 0; fi < frontier.length && harvested.length < 24; fi++) {
         const s = frontier[fi];

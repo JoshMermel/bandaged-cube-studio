@@ -683,4 +683,20 @@ test('Adversarial 5x5x5 regressions: auto-solved stages, monochrome center bars,
       `Expected 2+2 center swap tip on 5x5-R3A xcenters, got: ${sXCenters.commutatorTip}`,
     );
   }
+
+  // 10. Tightly bandaged RUF-2 5x5 (0xe5a70000c423400004000000f7ef0000800042a3042f):
+  //     1c-ext must preserve the unexpanded boundary so both fast and deep modes succeed with index 1!
+  {
+    const ruf2 = 0xe5a70000c423400004000000f7ef0000800042a3042fn;
+    for (const depth of ['fast', 'deep']) {
+      const g = buildGuideData5(ruf2, { depth });
+      assert.equal(g.status, 'ready', `RUF-2 5x5 (${depth}) should be ready, got ${g.status}: ${g.reason}`);
+      const st = curateStages5(g, g.defaultStageOrder);
+      assert.ok(st.length > 0);
+      for (const s of st) {
+        assert.equal(s.bsgsMissing, 0, `RUF-2 5x5 (${depth}) stage ${s.stageKey} missing BSGS`);
+        assert.equal(s.trueGroupIndex, 1n, `RUF-2 5x5 (${depth}) stage ${s.stageKey} index != 1`);
+      }
+    }
+  }
 });

@@ -47,11 +47,13 @@ self.onmessage = (event) => {
       if ((is4x4 || is5x5) && payload.progressive) {
         const buildFn = is5x5 ? buildGuideData5 : buildGuideData4;
         const fast = buildFn(cube, { depth: 'fast', onProgress });
-        if (fast.status !== 'ready') {
+        if (fast.status === 'locked' || fast.status === 'trivial') {
           self.postMessage({ id, type: 'result', result: fast });
           return;
         }
-        self.postMessage({ id, type: 'partial', result: fast });
+        if (fast.status === 'ready') {
+          self.postMessage({ id, type: 'partial', result: fast });
+        }
         const deep = buildFn(cube, { depth: 'deep', onProgress });
         self.postMessage({ id, type: 'result', result: deep });
         return;
