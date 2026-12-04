@@ -1392,7 +1392,7 @@ export function findTargetAlgorithms(
     }
 
     // Collect algs that touch >=1 target piece for Tier 4 MITM
-    if (expandedTouchTarget.length < 480 && simp.length <= 64) {
+    if (expandedTouchTarget.length < 480 && simp.length <= 80) {
       let touchesTarget = false;
       for (let ti = 0; ti < targetAnchorIds.length; ti++) {
         const ci = targetAnchorIds[ti];
@@ -1632,15 +1632,19 @@ export function findTargetAlgorithms(
     }
   }
 
-  // If hunting a 2-twist or 2-flip and no direct base alg exists in the pool (common on
-  // tightly bandaged 4x4/5x5 cubes where only 3-twists or permutation+twist loops exist),
-  // synthesize base 2-twists / 2-flips from pairwise products of preservingCands!
-  if ((op === '2-twist' || op === '2-flip') && baseIndex.size === 0 && preservingCands.length >= 2) {
+  // If hunting a 2-twist, 2-flip, 3-cycle, or 2+2-swap and no direct base alg exists in
+  // the pool (common on tightly bandaged 4x4/5x5 cubes where only 5-cycles, 3-twists,
+  // or mixed loops exist), synthesize base algs from pairwise products of preservingCands!
+  if (
+    (op === '2-twist' || op === '2-flip' || op === '3-cycle' || op === '2+2-swap') &&
+    baseIndex.size === 0 &&
+    preservingCands.length >= 2
+  ) {
     const pairPool = [];
     const seenPairRaw = new Set();
     for (let i = 0; i < preservingCands.length && pairPool.length < 120; i++) {
       const cand = preservingCands[i];
-      if (cand.rawMoves.length > 64) continue;
+      if (cand.rawMoves.length > 100) continue;
       const st0 = A.getCompact(cand.rawMoves);
       const fwdExpr0 = cand.exprText || A.formatExprForDisplay(cand.rawMoves);
       for (let si = 0; si < autSyms.length && pairPool.length < 120; si++) {
@@ -1679,7 +1683,7 @@ export function findTargetAlgorithms(
 
           const bMoves = inv ? b.invMoves : b.rawMoves;
           const comboRaw = A.simplifyMoves([...a.rawMoves, ...bMoves]);
-          if (comboRaw.length === 0 || comboRaw.length > 120) continue;
+          if (comboRaw.length === 0 || comboRaw.length > 160) continue;
           const bExpr = inv ? b.invExprText : b.exprText;
           const comboExpr = `${a.exprText} ${bExpr}`;
 

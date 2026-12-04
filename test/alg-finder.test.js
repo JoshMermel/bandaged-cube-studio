@@ -222,17 +222,46 @@ test('5x5 bandaged Alg Finder: x-center 3-cycle, wing 3-cycle, and synthesized w
   assert.equal(rW2.status, 'found');
   verifyLegal5(cube, rW2.results[0].rawMoves);
 
-  // RUF-2 5x5: UFL CW + UBL CCW 2-twist preserving corners
+  // RUF-2 5x5 tight-bandaged Alg Finder completeness across corners, midges, and wings
   const ruf2 = 0xe5a70000c423400004000000f7ef0000800042a3042fn;
   const gRuf2 = buildGuideData5(ruf2, { depth: 'deep' });
-  const rRuf2Twist = findTargetAlgorithms('5x5', ruf2, gRuf2, {
-    op: '2-twist',
-    stageKey: 'corners',
-    pieces: ['UFL', 'UBL'],
-    twistDir: 'cw-ccw',
-    preserveStageKeys: ['corners'],
-  });
-  assert.equal(rRuf2Twist.status, 'found');
-  assert.ok(rRuf2Twist.results.length >= 1);
-  verifyLegal5(ruf2, rRuf2Twist.results[0].rawMoves);
+  const catRuf2 = buildFinderCatalog('5x5', ruf2, gRuf2);
+  const ruf2Wings = catRuf2.stages.find((s) => s.stageKey === 'wings').pieces;
+
+  const ruf2Checks = [
+    {
+      name: 'corner 2-twist (preserve corners)',
+      spec: {
+        op: '2-twist',
+        stageKey: 'corners',
+        pieces: ['UFL', 'UBL'],
+        twistDir: 'cw-ccw',
+        preserveStageKeys: ['corners'],
+      },
+    },
+    {
+      name: 'midge 2-flip (preserve midges)',
+      spec: {
+        op: '2-flip',
+        stageKey: 'midges',
+        pieces: ['UF', 'UB'],
+        preserveStageKeys: ['midges'],
+      },
+    },
+    {
+      name: 'wing 2-swap (preserve wings)',
+      spec: {
+        op: '2-swap',
+        stageKey: 'wings',
+        pieces: ['UFl', 'UBl'],
+        preserveStageKeys: ['wings'],
+      },
+    },
+  ];
+  for (const tc of ruf2Checks) {
+    const res = findTargetAlgorithms('5x5', ruf2, gRuf2, tc.spec);
+    assert.equal(res.status, 'found', `RUF-2 5x5 ${tc.name} failed: ${res.reason}`);
+    assert.ok(res.results.length >= 1, `RUF-2 5x5 ${tc.name} returned 0 results`);
+    verifyLegal5(ruf2, res.results[0].rawMoves);
+  }
 });
