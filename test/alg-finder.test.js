@@ -221,4 +221,18 @@ test('5x5 bandaged Alg Finder: x-center 3-cycle, wing 3-cycle, and synthesized w
   });
   assert.equal(rW2.status, 'found');
   verifyLegal5(cube, rW2.results[0].rawMoves);
+
+  // RUF-2 5x5: UFL CW + UBL CCW 2-twist preserving corners
+  const ruf2 = 0xe5a70000c423400004000000f7ef0000800042a3042fn;
+  const gRuf2 = buildGuideData5(ruf2, { depth: 'deep' });
+  const rRuf2Twist = findTargetAlgorithms('5x5', ruf2, gRuf2, {
+    op: '2-twist',
+    stageKey: 'corners',
+    pieces: ['UFL', 'UBL'],
+    twistDir: 'cw-ccw',
+    preserveStageKeys: ['corners'],
+  });
+  assert.equal(rRuf2Twist.status, 'found');
+  assert.ok(rRuf2Twist.results.length >= 1);
+  verifyLegal5(ruf2, rRuf2Twist.results[0].rawMoves);
 });

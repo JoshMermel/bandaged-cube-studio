@@ -1341,7 +1341,7 @@ export function findTargetAlgorithms(
           break;
         }
       }
-      if (touchesAnyTarget && cand.rawMoves.length <= 28) {
+      if (touchesAnyTarget && cand.rawMoves.length <= 64) {
         mitmSeedCands.push({ cand, extra: extraPreservedTouched });
       }
     }
@@ -1391,8 +1391,8 @@ export function findTargetAlgorithms(
       }
     }
 
-    // Collect short algs that touch >=1 target piece for Tier 4 MITM
-    if (expandedTouchTarget.length < 360 && simp.length <= 28) {
+    // Collect algs that touch >=1 target piece for Tier 4 MITM
+    if (expandedTouchTarget.length < 480 && simp.length <= 64) {
       let touchesTarget = false;
       for (let ti = 0; ti < targetAnchorIds.length; ti++) {
         const ci = targetAnchorIds[ti];
@@ -1629,6 +1629,80 @@ export function findTargetAlgorithms(
           for (const k of bestCombo.keys) addBaseEntry(k, bestCombo.entry);
         }
       }
+    }
+  }
+
+  // If hunting a 2-twist or 2-flip and no direct base alg exists in the pool (common on
+  // tightly bandaged 4x4/5x5 cubes where only 3-twists or permutation+twist loops exist),
+  // synthesize base 2-twists / 2-flips from pairwise products of preservingCands!
+  if ((op === '2-twist' || op === '2-flip') && baseIndex.size === 0 && preservingCands.length >= 2) {
+    const pairPool = [];
+    const seenPairRaw = new Set();
+    for (let i = 0; i < preservingCands.length && pairPool.length < 120; i++) {
+      const cand = preservingCands[i];
+      if (cand.rawMoves.length > 64) continue;
+      const st0 = A.getCompact(cand.rawMoves);
+      const fwdExpr0 = cand.exprText || A.formatExprForDisplay(cand.rawMoves);
+      for (let si = 0; si < autSyms.length && pairPool.length < 120; si++) {
+        const sym = autSyms[si];
+        const st = si === 0 ? st0 : A.conjugateSym(st0, sym);
+        const mv = si === 0 ? cand.rawMoves : A.applySymToMoves(cand.rawMoves, sym);
+        const rawKey = mv.join(' ');
+        if (seenPairRaw.has(rawKey)) continue;
+        seenPairRaw.add(rawKey);
+        pairPool.push({
+          st,
+          invSt: A.invert(st),
+          rawMoves: mv,
+          invMoves: A.invertMoves(mv),
+          exprText: si === 0 ? fwdExpr0 : A.applySymToExpr(fwdExpr0, sym),
+          invExprText:
+            si === 0
+              ? cand.invExprText || A.formatExprForDisplay(A.invertMoves(cand.rawMoves))
+              : A.applySymToExpr(
+                  cand.invExprText || A.formatExprForDisplay(A.invertMoves(cand.rawMoves)),
+                  sym,
+                ),
+        });
+      }
+    }
+
+    const bestByKey = new Map();
+    for (let i = 0; i < pairPool.length; i++) {
+      const a = pairPool[i];
+      for (let j = i; j < pairPool.length; j++) {
+        const b = pairPool[j];
+        for (let inv = 0; inv < 2; inv++) {
+          const prod = A.compose(a.st, inv ? b.invSt : b.st);
+          const keys = extractBaseSlotKeys(prod);
+          if (!keys) continue;
+
+          const bMoves = inv ? b.invMoves : b.rawMoves;
+          const comboRaw = A.simplifyMoves([...a.rawMoves, ...bMoves]);
+          if (comboRaw.length === 0 || comboRaw.length > 120) continue;
+          const bExpr = inv ? b.invExprText : b.exprText;
+          const comboExpr = `${a.exprText} ${bExpr}`;
+
+          if (matchesTarget(prod)) {
+            addVerifiedResult(comboRaw, comboExpr, 'composition', '2-alg combination');
+          }
+          for (const k of keys) {
+            const prev = bestByKey.get(k);
+            if (!prev || comboRaw.length < prev.rawMoves.length) {
+              bestByKey.set(k, {
+                rawMoves: comboRaw,
+                rawKey: comboRaw.join(' '),
+                exprText: comboExpr,
+                cost: computeAlgCost(comboRaw),
+                state: prod,
+              });
+            }
+          }
+        }
+      }
+    }
+    for (const [k, entry] of bestByKey.entries()) {
+      addBaseEntry(k, entry);
     }
   }
 
