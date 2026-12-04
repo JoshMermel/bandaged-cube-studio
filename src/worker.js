@@ -87,6 +87,7 @@ self.onmessage = (event) => {
         {
           onProgress,
           maxResults: payload.maxResults || 6,
+          deep: Boolean(payload.deep),
         },
       );
       self.postMessage({ id, type: 'result', result });

@@ -1986,6 +1986,13 @@ document.addEventListener('DOMContentLoaded', () => {
   let finderPieces1 = [];
   let finderPieces2 = [];
   let finderUncheckedPreserve = new Set();
+  let finderCanSearchDeeper = false;
+
+  function syncFinderSearchBtn() {
+    finderSearchBtn.textContent = finderCanSearchDeeper
+      ? 'Search Deeper (~5s)'
+      : 'Find Algorithms';
+  }
 
   function destroyFinderPlayers() {
     for (const p of activeFinderPlayers) p.destroy();
@@ -1994,6 +2001,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function clearFinderResults(statusText = 'Pick a target case and click Find Algorithms.') {
     finderRunner.cancel();
+    finderCanSearchDeeper = false;
+    syncFinderSearchBtn();
     finderCancelBtn.hidden = true;
     finderSearchBtn.disabled = !finderCatalog || finderCatalog.status !== 'ready';
     destroyFinderPlayers();
@@ -2127,6 +2136,8 @@ document.addEventListener('DOMContentLoaded', () => {
       cb.addEventListener('change', () => {
         if (cb.checked) finderUncheckedPreserve.delete(st.stageKey);
         else finderUncheckedPreserve.add(st.stageKey);
+        finderCanSearchDeeper = false;
+        syncFinderSearchBtn();
       });
       const text = document.createElement('span');
       text.textContent = st.label;
@@ -2279,6 +2290,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     renderFinderPreserveCheckboxes();
     renderFinderTargetPreview();
+    finderCanSearchDeeper = false;
+    syncFinderSearchBtn();
     finderSearchBtn.disabled = false;
   }
 
@@ -2586,6 +2599,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function runFinderSearch() {
     if (!guideData || guideData.status !== 'ready' || !finderCatalog) return;
 
+    const isDeep = finderCanSearchDeeper;
     const puzzleAtStart = activePuzzleId;
     const cubeAtStart = solvedCube;
     const preserveStageKeys = finderCatalog.stages
@@ -2610,7 +2624,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     finderSearchBtn.disabled = true;
     finderCancelBtn.hidden = false;
-    finderStatusEl.textContent = 'Searching…';
+    finderStatusEl.textContent = isDeep ? 'Searching deeper…' : 'Searching…';
     finderDiagEl.hidden = true;
 
     try {
@@ -2622,6 +2636,7 @@ document.addEventListener('DOMContentLoaded', () => {
           guideData,
           targetSpec,
           maxResults: 6,
+          deep: isDeep,
         },
         ({ detail }) => {
           if (puzzleAtStart !== activePuzzleId || cubeAtStart !== solvedCube) return;
@@ -2631,11 +2646,15 @@ document.addEventListener('DOMContentLoaded', () => {
       if (puzzleAtStart !== activePuzzleId || cubeAtStart !== solvedCube) return;
       finderSearchBtn.disabled = false;
       finderCancelBtn.hidden = true;
+      finderCanSearchDeeper =
+        !isDeep && (res.status === 'found' || res.status === 'not_found');
+      syncFinderSearchBtn();
       renderFinderResults(res);
     } catch (err) {
       if (err.name === 'AbortError') return;
       finderSearchBtn.disabled = false;
       finderCancelBtn.hidden = true;
+      syncFinderSearchBtn();
       finderStatusEl.textContent = `Error: ${err.message}`;
     }
   }
@@ -2666,7 +2685,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  finderTwistDirEl.addEventListener('change', () => renderFinderTargetPreview());
+  finderTwistDirEl.addEventListener('change', () => {
+    finderCanSearchDeeper = false;
+    syncFinderSearchBtn();
+    renderFinderTargetPreview();
+  });
+  finderIgnoreOriEl.addEventListener('change', () => {
+    finderCanSearchDeeper = false;
+    syncFinderSearchBtn();
+  });
   finderSearchBtn.addEventListener('click', runFinderSearch);
   finderCancelBtn.addEventListener('click', () => {
     finderRunner.cancel();

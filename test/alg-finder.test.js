@@ -264,4 +264,22 @@ test('5x5 bandaged Alg Finder: x-center 3-cycle, wing 3-cycle, and synthesized w
     assert.ok(res.results.length >= 1, `RUF-2 5x5 ${tc.name} returned 0 results`);
     verifyLegal5(ruf2, res.results[0].rawMoves);
   }
+
+  // Deep mode ({ deep: true }) finds valid results cleanly without regressing
+  const rDeep = findTargetAlgorithms(
+    '5x5',
+    ruf2,
+    gRuf2,
+    {
+      op: '2-twist',
+      stageKey: 'corners',
+      pieces: ['UFL', 'UBL'],
+      twistDir: 'cw-ccw',
+      preserveStageKeys: ['corners'],
+    },
+    { deep: true },
+  );
+  assert.equal(rDeep.status, 'found');
+  assert.ok(rDeep.results.length >= 1);
+  verifyLegal5(ruf2, rDeep.results[0].rawMoves);
 });

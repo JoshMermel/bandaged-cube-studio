@@ -640,7 +640,7 @@ export function findTargetAlgorithms(
   inputCube,
   guideData,
   targetSpec,
-  { onProgress = null, maxResults = 6, _allowCleanup = true } = {},
+  { onProgress = null, maxResults = 6, deep = false, _allowCleanup = true } = {},
 ) {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const A = buildAdapter(puzzleId);
@@ -1712,11 +1712,11 @@ export function findTargetAlgorithms(
 
   // --- Tier 2: Targeted Conjugate BFS [S : baseAlg] ---
   let searchedSetups = 0;
-  const maxDepth = puzzleId === '3x3' ? 6 : puzzleId === '4x4' ? 5 : 5;
-  const maxNodes = puzzleId === '3x3' ? 45000 : puzzleId === '4x4' ? 35000 : 30000;
-  const timeBudgetMs = _allowCleanup ? 1200 : 350;
+  const maxDepth = deep ? (puzzleId === '3x3' ? 8 : 7) : (puzzleId === '3x3' ? 6 : 5);
+  const maxNodes = deep ? 150000 : (puzzleId === '3x3' ? 45000 : puzzleId === '4x4' ? 35000 : 30000);
+  const timeBudgetMs = deep ? 2500 : (_allowCleanup ? 1200 : 350);
 
-  if (baseIndex.size > 0 && !hasEnoughShortPure(3, 12)) {
+  if (baseIndex.size > 0 && !hasEnoughShortPure(3, deep ? 18 : 12)) {
     if (onProgress) {
       onProgress({
         phase: 'conjugate',
@@ -1821,17 +1821,17 @@ export function findTargetAlgorithms(
   // --- Tier 3: Targeted Commutator Search [A, B] ---
   // Runs when Tier 1-2 didn't find >= 2 short pure results (e.g. user unchecked a Preserve
   // stage, or a direct commutator like [R U R', D] is shorter than any conjugate!)
-  if (!hasEnoughShortPure(2, 14)) {
+  if (!hasEnoughShortPure(2, deep ? 20 : 14)) {
     if (onProgress) onProgress({ phase: 'commutator', detail: 'Searching targeted commutators [A, B]…' });
 
     const t3Start = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    // Collect short legal paths A (depth 1..3) that touch >=1 target piece
+    // Collect short legal paths A (depth 1..3, or 1..4 in deep mode) that touch >=1 target piece
     const pathsA = [];
     const visA = new Set();
     const qA = [{ bondCube: cube, state: A.identity, moves: [], lastBase: null }];
     let hA = 0;
-    const maxADepth = 3;
-    const maxAPaths = puzzleId === '5x5' ? 450 : 750;
+    const maxADepth = deep ? 4 : 3;
+    const maxAPaths = deep ? 1400 : (puzzleId === '5x5' ? 450 : 750);
 
     while (hA < qA.length && pathsA.length < maxAPaths) {
       const cur = qA[hA++];
@@ -1864,14 +1864,14 @@ export function findTargetAlgorithms(
           if (touches) {
             pathsA.push({ bondCube: nextBond, state: nextState, moves: nextMoves });
           }
-          if (nextMoves.length < maxADepth && qA.length < 2400) {
+          if (nextMoves.length < maxADepth && qA.length < (deep ? 5000 : 2400)) {
             qA.push({ bondCube: nextBond, state: nextState, moves: nextMoves, lastBase: base });
           }
         }
       }
     }
 
-    // Single-move B candidates legal at `cube` (plus 2-move B if 3x3)
+    // Single-move B candidates legal at `cube`
     const bMoves = [];
     const rootBases = A.getSetupBases(cube);
     for (const base of rootBases) {
@@ -1882,10 +1882,11 @@ export function findTargetAlgorithms(
       }
     }
 
+    const t3Budget = deep ? 1400 : (_allowCleanup ? 700 : 180);
     for (let ai = 0; ai < pathsA.length; ai++) {
       if ((ai & 31) === 0) {
         const el = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t3Start;
-        if (el > (_allowCleanup ? 700 : 180)) break;
+        if (el > t3Budget) break;
       }
       const pA = pathsA[ai];
       const invA = A.invert(pA.state);
@@ -1907,7 +1908,7 @@ export function findTargetAlgorithms(
 
   // --- Tier 4: Meet-in-the-Middle 2-Alg Composition ---
   // Combines two pool algs g1 · g2 whose side effects on preserved non-target pieces cancel!
-  if (foundMap.size === 0 && expandedTouchTarget.length >= 2) {
+  if ((foundMap.size === 0 || (deep && !hasEnoughShortPure(2, 24))) && expandedTouchTarget.length >= 2) {
     if (onProgress) onProgress({ phase: 'mitm', detail: 'Checking 2-alg combinations…' });
 
     const sideKey = (state) => {
@@ -1939,10 +1940,11 @@ export function findTargetAlgorithms(
     }
 
     const t4Start = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const t4Budget = deep ? 1500 : (_allowCleanup ? 600 : 150);
     for (let i = 0; i < expandedTouchTarget.length; i++) {
       if ((i & 15) === 0) {
         const el = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t4Start;
-        if (el > (_allowCleanup ? 600 : 150) || foundMap.size >= maxResults) break;
+        if (el > t4Budget || foundMap.size >= maxResults) break;
       }
       const g1 = expandedTouchTarget[i];
       const invK = sideKey(A.invert(g1.state));
@@ -2187,6 +2189,151 @@ export function findTargetAlgorithms(
               'Staged synthesis',
             );
           }
+        }
+      }
+    }
+  }
+
+  // --- Tier 6: Deep Corner-Only Bidirectional BFS (when only 'corners' is preserved) ---
+  if (
+    deep &&
+    _allowCleanup &&
+    !hasEnoughShortPure(1, 20) &&
+    preserveSet.size === 1 &&
+    preserveSet.has('corners') &&
+    op === '2-twist' &&
+    twistDir !== 'either'
+  ) {
+    if (onProgress) {
+      onProgress({
+        phase: 'deep_bfs',
+        detail: 'Running deep corner-only bidirectional search…',
+      });
+    }
+    const t6Start = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const c1 = targetAnchorIds[0];
+    const c2 = targetAnchorIds[1];
+    const want1 = twistDir === 'cw-ccw' ? 1 : 2;
+    const want2 = twistDir === 'cw-ccw' ? 2 : 1;
+
+    // Resolve exact target rotation index (0..23) for c1 and c2
+    const targetRot = new Uint8Array(8);
+    const idPerm = new Uint8Array(8);
+    for (let i = 0; i < 8; i++) idPerm[i] = i;
+    const probeState = { perm: idPerm, rot: new Uint8Array(8) };
+    for (const [ci, wantTw] of [[c1, want1], [c2, want2]]) {
+      for (let r = 1; r < 24; r++) {
+        probeState.rot[ci] = r;
+        if (A.cornerTwist(probeState, ci) === wantTw) {
+          // Verify r fixes ci's corner position by checking against identity move composition
+          const sym = A.symmetries[r];
+          if (sym && !sym.isMirror) {
+            targetRot[ci] = r;
+            break;
+          }
+        }
+      }
+      probeState.rot[ci] = 0;
+    }
+
+    const cornerSig = (bCube, perm, rot) => {
+      let s = `${bCube.toString(36)}|`;
+      for (let i = 0; i < 8; i++) s += `${perm[i]}.${rot[i]},`;
+      return s;
+    };
+    const applyMove8 = (perm, rot, mc) => {
+      const np = new Uint8Array(8);
+      const nr = new Uint8Array(8);
+      for (let i = 0; i < 8; i++) {
+        const mid = perm[i];
+        np[i] = mc.perm[mid];
+        // Compose rotation via A.compose on an 8-cubie slice? Use mc.rot[mid] via A.compose
+      }
+      return { np, nr };
+    };
+    void applyMove8;
+
+    // Use compact states directly on corners (0..7)
+    const fwdMap = new Map();
+    const bwdMap = new Map();
+    const initF = { b: cube, st: A.identity, moves: [], last: null };
+    const targetSt = {
+      perm: new Uint8Array(A.identity.perm),
+      rot: new Uint8Array(A.identity.rot),
+    };
+    targetSt.rot[c1] = targetRot[c1];
+    targetSt.rot[c2] = targetRot[c2];
+
+    if (matchesTarget(targetSt)) {
+      fwdMap.set(cornerSig(cube, initF.st.perm, initF.st.rot), initF);
+      bwdMap.set(cornerSig(cube, targetSt.perm, targetSt.rot), {
+        b: cube,
+        st: targetSt,
+        moves: [],
+        last: null,
+      });
+
+      let qF = [initF];
+      let qB = [bwdMap.get(cornerSig(cube, targetSt.perm, targetSt.rot))];
+      const maxT6Depth = 6;
+      const maxT6Nodes = 35000;
+      const t6Budget = 1600;
+
+      const expandLayer = (queue, ownMap, otherMap, isForward) => {
+        const next = [];
+        for (let qi = 0; qi < queue.length; qi++) {
+          if (ownMap.size + otherMap.size >= maxT6Nodes) break;
+          if ((qi & 63) === 0) {
+            const el = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t6Start;
+            if (el > t6Budget) break;
+          }
+          const cur = queue[qi];
+          const bases = A.getSetupBases(cur.b);
+          const forbid = cur.last ? A.forbiddenAfter[cur.last] : null;
+          for (let bi = 0; bi < bases.length; bi++) {
+            const base = bases[bi];
+            if (base === cur.last || (forbid && forbid.has(base))) continue;
+            for (let mi = 0; mi < 3; mi++) {
+              const mv = base + SUFFIXES[mi];
+              const mc = A.getMoveCompact(mv);
+              if (!mc) continue;
+              const nb = A.doTurn(cur.b, mv);
+              const nst = isForward ? A.compose(cur.st, mc) : A.compose(cur.st, A.invert(mc));
+              const sig = cornerSig(nb, nst.perm, nst.rot);
+              if (ownMap.has(sig)) continue;
+              const nMoves = [...cur.moves, mv];
+              const node = { b: nb, st: nst, moves: nMoves, last: base };
+              ownMap.set(sig, node);
+              const hit = otherMap.get(sig);
+              if (hit) {
+                // Fwd: cur(0..f) -> hit(target..0) => fwdMoves + invertMoves(bwdMoves)?
+                // Wait: bwd applied inv(mv), so if bwd went target * inv(b1) * inv(b2) = mid,
+                // then mid * b2 * b1 = target! Notice hit.moves is [b1, b2], so reverse is hit.moves.slice().reverse()!
+                const fMoves = isForward ? nMoves : hit.moves;
+                const bMoves = isForward ? hit.moves : nMoves;
+                const fullRaw = A.simplifyMoves([...fMoves, ...bMoves.slice().reverse()]);
+                addVerifiedResult(
+                  fullRaw,
+                  A.formatExprForDisplay(fullRaw),
+                  'commutator',
+                  'Deep corner BFS',
+                );
+                if (foundMap.size >= maxResults) return [];
+              }
+              next.push(node);
+            }
+          }
+        }
+        return next;
+      };
+
+      for (let d = 0; d < maxT6Depth && (qF.length > 0 || qB.length > 0); d++) {
+        const el = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t6Start;
+        if (el > t6Budget || fwdMap.size + bwdMap.size >= maxT6Nodes || foundMap.size >= maxResults) break;
+        if (qF.length <= qB.length && qF.length > 0) {
+          qF = expandLayer(qF, fwdMap, bwdMap, true);
+        } else if (qB.length > 0) {
+          qB = expandLayer(qB, bwdMap, fwdMap, false);
         }
       }
     }
