@@ -699,4 +699,24 @@ test('Adversarial 5x5x5 regressions: auto-solved stages, monochrome center bars,
       }
     }
   }
+
+  // 11. Cube3Plus's Corners Rubik V2 (0x1aff00001aff0000000000000000ffff00001affffffffff):
+  //     depth-5 unlocking loops must be reached so 2x2x2 corner blocks, midges, wings, and centers
+  //     appear as movable stages rather than being misclassified as fixed in solved shape.
+  {
+    const cube3Plus = 0x1aff00001aff0000000000000000ffff00001affffffffffn;
+    for (const depth of ['fast', 'deep']) {
+      const g = buildGuideData5(cube3Plus, { depth });
+      assert.equal(g.status, 'ready');
+      const st = curateStages5(g, g.defaultStageOrder);
+      const keys = new Set(st.map((s) => s.stageKey));
+      for (const expected of ['block:2×2×2:1C0M3W0F3X0T', 'block:2×2×2:0C1M1W0F2X2T', 'midges', 'tcenters']) {
+        assert.ok(keys.has(expected), `Cube3Plus V2 (${depth}) missing stage ${expected}: ${[...keys]}`);
+      }
+      for (const s of st) {
+        assert.equal(s.bsgsMissing, 0, `Cube3Plus V2 (${depth}) stage ${s.stageKey} missing BSGS`);
+        assert.equal(s.trueGroupIndex, 1n, `Cube3Plus V2 (${depth}) stage ${s.stageKey} index != 1`);
+      }
+    }
+  }
 });

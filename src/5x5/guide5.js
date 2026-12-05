@@ -2503,8 +2503,10 @@ export function buildGuideData5(inputCube, options = {}) {
   // 1. Harvest short shape-preserving base loops
   const harvested = [];
   const harvestedKeys = new Set();
+  const totalPieceGroups5 = new Set(decomp.pieces.map((p) => p.groupKey)).size;
+  const touchedGroups5 = new Set();
 
-  const tryHarvest = (moves) => {
+  const tryHarvest = (moves, onlyNewGroup = false) => {
     const simp = simplifySequence5(moves);
     if (simp.length === 0) return false;
     if (!isLegalShapePreserving5(cube, simp)) return false;
@@ -2512,7 +2514,18 @@ export function buildGuideData5(inputCube, options = {}) {
     if (isVisuallyIdentityCompact5(state, freeCenterFlags)) return false;
     const visKey = serializeVisibleCompact5(state, freeCenterFlags);
     if (harvestedKeys.has(visKey)) return false;
+    const pa = analyzeCompactPieceState5(state, decomp);
+    let hasNewGroup = false;
+    for (const [gk, ge] of pa.byGroup.entries()) {
+      if (ge.affectedCount > 0 && !touchedGroups5.has(gk)) {
+        hasNewGroup = true;
+      }
+    }
+    if (onlyNewGroup && !hasNewGroup) return false;
     harvestedKeys.add(visKey);
+    for (const [gk, ge] of pa.byGroup.entries()) {
+      if (ge.affectedCount > 0) touchedGroups5.add(gk);
+    }
     harvested.push({
       expr: makeRawExpr5(simp),
       state,
@@ -2574,7 +2587,7 @@ export function buildGuideData5(inputCube, options = {}) {
     }
   }
 
-  // 1c. Node-budgeted shapespace BFS on the 12 physical cuts
+  // 1c. Anytime time-budgeted shapespace BFS on the 12 physical cuts
   const visitedShapes = new Map([[cube, { parent: null, move: null, depth: 0 }]]);
   let frontier = [cube];
   let exploredShapes = 1;
@@ -2660,16 +2673,35 @@ export function buildGuideData5(inputCube, options = {}) {
   }
 
   // 1c-ext. High-diameter narrow corridor fallback: if few loops were found within
-  // the standard BFS budget, continue expanding frontier to catch deeper cycles!
-  if (harvested.length < 12 && (frontier.length > 0 || extFrontier.length > 0)) {
+  // the standard BFS budget (or some piece groups remain untouched at shallow depth),
+  // continue expanding frontier to catch deeper unlocking cycles!
+  const needGroupUnlock = touchedGroups5.size < totalPieceGroups5;
+  if (
+    (harvested.length < 12 || needGroupUnlock) &&
+    (frontier.length > 0 || extFrontier.length > 0)
+  ) {
     if (extFrontier.length > 0) {
       frontier = frontier.length > 0 ? [...extFrontier, ...frontier] : extFrontier;
     }
-    const extMaxShapes = isDeep ? 15000 : 2500;
-    const extMaxDepth = isDeep ? 12 : 8;
-    for (let d = extStartDepth; d < extMaxDepth && frontier.length > 0 && harvested.length < 24; d++) {
+    const extMaxShapes = harvested.length < 12 ? (isDeep ? 15000 : 4500) : 4500;
+    const extMaxDepth = harvested.length < 12 ? (isDeep ? 12 : 8) : 6;
+    const extLoopCap = needGroupUnlock ? 240 : 24;
+    for (
+      let d = extStartDepth;
+      d < extMaxDepth &&
+      frontier.length > 0 &&
+      harvested.length < extLoopCap &&
+      (harvested.length < 12 || touchedGroups5.size < totalPieceGroups5);
+      d++
+    ) {
       const next = [];
-      for (let fi = 0; fi < frontier.length && harvested.length < 24; fi++) {
+      for (
+        let fi = 0;
+        fi < frontier.length &&
+        harvested.length < extLoopCap &&
+        (harvested.length < 12 || touchedGroups5.size < totalPieceGroups5);
+        fi++
+      ) {
         const s = frontier[fi];
         const info = visitedShapes.get(s);
         const forbidden = info.move ? CANONICAL_FORBIDDEN_AFTER_5[info.move.replace(/[2']$/, '')] : null;
@@ -2681,7 +2713,7 @@ export function buildGuideData5(inputCube, options = {}) {
             const ns = applyQuarterTurn5(s, cut, dir);
             const mv = formatTurn5(cut, dir);
             if (ns === cube) {
-              tryHarvest([...reconstruct(s), mv]);
+              tryHarvest([...reconstruct(s), mv], harvested.length >= 24);
             } else if (!visitedShapes.has(ns)) {
               if (exploredShapes < extMaxShapes) {
                 visitedShapes.set(ns, { parent: s, move: mv, depth: d + 1 });
@@ -2693,7 +2725,7 @@ export function buildGuideData5(inputCube, options = {}) {
             } else {
               const pA = reconstruct(s);
               const pB = reconstruct(ns);
-              tryHarvest([...pA, mv, ...invertSequence5(pB)]);
+              tryHarvest([...pA, mv, ...invertSequence5(pB)], harvested.length >= 24);
             }
           }
         }
@@ -2809,18 +2841,98 @@ export function buildGuideData5(inputCube, options = {}) {
   // copies of short wide loops never crowd out deeper stage-separating generators!
   harvested.sort((a, b) => a.expr.cost - b.expr.cost || a.visKey.localeCompare(b.visKey));
   const compactHarvested = [];
+  const compactGroups = new Set();
+  const missingGroupHarvested = [];
   for (let i = 0; i < harvested.length; i++) {
     const h = harvested[i];
     const entry = registerCandidate(h.expr, h.state, { maxAffected: CUBIE_COUNT_5, extractPowers: true });
-    if (entry && entry.pa.totalAffectedPieces <= 20) compactHarvested.push(h);
+    if (entry && entry.pa.totalAffectedPieces <= 20) {
+      compactHarvested.push(h);
+      for (const [gk, ge] of entry.pa.byGroup.entries()) {
+        if (ge.affectedCount > 0) compactGroups.add(gk);
+      }
+    } else if (entry) {
+      h._pa = entry.pa;
+    }
+  }
+  for (let i = 0; i < harvested.length; i++) {
+    const h = harvested[i];
+    if (!h._pa) continue;
+    let unlocksMissing = false;
+    for (const [gk, ge] of h._pa.byGroup.entries()) {
+      if (ge.affectedCount > 0 && !compactGroups.has(gk)) {
+        compactGroups.add(gk);
+        unlocksMissing = true;
+      }
+    }
+    if (unlocksMissing) missingGroupHarvested.push(h);
+    delete h._pa;
   }
   const basePoolKeys = new Set();
-  const pushBase = (h) => {
-    if (basePool.length >= budget.basePoolLimit || basePoolKeys.has(h.visKey)) return;
+  const pushBase = (h, forcePin = false) => {
+    if ((!forcePin && basePool.length >= budget.basePoolLimit) || basePoolKeys.has(h.visKey)) {
+      return false;
+    }
     basePoolKeys.add(h.visKey);
     basePool.push(h);
+    return true;
   };
   for (let i = 0; i < Math.min(compactHarvested.length, 24); i++) pushBase(compactHarvested[i]);
+  for (let i = 0; i < missingGroupHarvested.length; i++) pushBase(missingGroupHarvested[i], true);
+
+  // Pass 1b: BSGS generator-spanning pass over ALL harvested loops (modulo Aut(cube) & K_orbit)
+  // so extra loops never crowd out algebraically independent generators from basePool!
+  {
+    const autSymIdsInit = auts.map((s) => s.id);
+    const harvestedPerms = new Array(harvested.length);
+    const orbParent = new Int32Array(N_BSGS_5);
+    for (let i = 0; i < N_BSGS_5; i++) orbParent[i] = i;
+    const orbFind = (x) => {
+      while (orbParent[x] !== x) {
+        orbParent[x] = orbParent[orbParent[x]];
+        x = orbParent[x];
+      }
+      return x;
+    };
+    const orbUnion = (a, b) => {
+      const ra = orbFind(a);
+      const rb = orbFind(b);
+      if (ra !== rb) orbParent[rb] = ra;
+    };
+    for (let i = 0; i < harvested.length; i++) {
+      if (!preservesFixedCenters5(harvested[i].state)) continue;
+      const perm = compactStateToPerm120(harvested[i].state);
+      harvestedPerms[i] = perm;
+      for (let si = 0; si < autSymIdsInit.length; si++) {
+        const map = SYM_PERM120_MAP_5[autSymIdsInit[si]];
+        for (let pt = 0; pt < N_BSGS_5; pt++) {
+          if (perm[pt] !== pt) orbUnion(map[pt], map[perm[pt]]);
+        }
+      }
+    }
+    const initOrbitRoot = new Uint8Array(N_BSGS_5);
+    for (let i = 0; i < N_BSGS_5; i++) initOrbitRoot[i] = orbFind(i);
+    const initIndist = buildIndistCenterGens120(decomp, initOrbitRoot);
+    const spanBSGS = createStageBSGS(N_BSGS_5);
+    spanBSGS.addGenerators(initIndist);
+    const symExp =
+      autSymIdsInit.length > 1 ? buildGeneratorExpander5(autSymIdsInit, []) : null;
+
+    for (let i = 0; i < basePool.length; i++) {
+      if (!preservesFixedCenters5(basePool[i].state)) continue;
+      const p = compactStateToPerm120(basePool[i].state);
+      spanBSGS.addGenerators(symExp ? symExp(p) : [p]);
+    }
+    for (let i = 0; i < harvested.length; i++) {
+      const h = harvested[i];
+      if (basePoolKeys.has(h.visKey)) continue;
+      const p120 = harvestedPerms[i];
+      if (!p120 || spanBSGS.contains(p120)) continue;
+      spanBSGS.addGenerators(symExp ? symExp(p120) : [p120]);
+      pushBase(h, true);
+    }
+  }
+
   for (let i = 0; i < harvested.length; i++) pushBase(harvested[i]);
 
   // Round 1: Commutators [A, B] on basePool
