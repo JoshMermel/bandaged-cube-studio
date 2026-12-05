@@ -714,6 +714,7 @@ test('Adversarial 5x5x5 regressions: auto-solved stages, monochrome center bars,
         assert.ok(keys.has(expected), `Cube3Plus V2 (${depth}) missing stage ${expected}: ${[...keys]}`);
       }
       for (const s of st) {
+        assert.equal(s.isCoupled, false, `Cube3Plus V2 (${depth}) stage ${s.stageKey} should not be coupled`);
         assert.equal(s.bsgsMissing, 0, `Cube3Plus V2 (${depth}) stage ${s.stageKey} missing BSGS`);
         assert.equal(s.trueGroupIndex, 1n, `Cube3Plus V2 (${depth}) stage ${s.stageKey} index != 1`);
       }

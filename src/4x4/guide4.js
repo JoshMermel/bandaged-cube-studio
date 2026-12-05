@@ -1848,13 +1848,20 @@ function createPerm72Expander(autSymIds, easySetupMoves) {
  * on a built 4x4x4 guideData object.
  */
 export function curateStages4(guideData, stageOrder, options = {}) {
-  const { skipGroupClosure = false } = options;
+  const { skipGroupClosure = false, evalContext = null } = options;
   if (!guideData || guideData.status !== 'ready') return [];
 
   const { stageMeta, candidates, autSymIds, easySetupMoves, indistCenterGens } = guideData;
-  const expander = !skipGroupClosure
-    ? createPerm72Expander(autSymIds, easySetupMoves)
-    : null;
+  const needAutoSolved = !skipGroupClosure || Boolean(evalContext);
+  let expander = null;
+  if (needAutoSolved) {
+    if (evalContext?.expander) {
+      expander = evalContext.expander;
+    } else {
+      expander = createPerm72Expander(autSymIds, easySetupMoves);
+      if (evalContext) evalContext.expander = expander;
+    }
+  }
 
   const stages = [];
   const earlierKeys = new Set();
@@ -2128,49 +2135,66 @@ export function curateStages4(guideData, stageOrder, options = {}) {
       );
       if (anyCandidateTouches) {
         if (
-          !skipGroupClosure &&
+          needAutoSolved &&
           earlierKeys.size > 0 &&
           expander &&
           indistCenterGens &&
           guideData.decomp
         ) {
-          const { byStage, indistOrderByStage } = buildStagePoints72(
-            guideData.decomp,
-            guideData.orbitRoot || null,
-          );
-          const baseOrder = [];
-          const seenPts = new Uint8Array(72);
-          const pushStagePts = (gk) => {
-            const pts = byStage[gk];
-            if (!pts) return;
-            for (let i = 0; i < pts.length; i++) {
-              const pt = pts[i];
-              if (!seenPts[pt]) {
-                seenPts[pt] = 1;
-                baseOrder.push(pt);
+          const cacheKey = evalContext
+            ? `${Array.from(earlierKeys).sort().join('\0')}\x01${stageKey}`
+            : null;
+          if (evalContext && evalContext.autoSolvedCache.has(cacheKey)) {
+            solvedAutomatically = evalContext.autoSolvedCache.get(cacheKey);
+          } else {
+            let stagePts72 = evalContext?.stagePts72 || null;
+            if (!stagePts72) {
+              stagePts72 = buildStagePoints72(
+                guideData.decomp,
+                guideData.orbitRoot || null,
+              );
+              if (evalContext) evalContext.stagePts72 = stagePts72;
+            }
+            const { byStage, indistOrderByStage } = stagePts72;
+            const baseOrder = [];
+            const seenPts = new Uint8Array(72);
+            const pushStagePts = (gk) => {
+              const pts = byStage[gk];
+              if (!pts) return;
+              for (let i = 0; i < pts.length; i++) {
+                const pt = pts[i];
+                if (!seenPts[pt]) {
+                  seenPts[pt] = 1;
+                  baseOrder.push(pt);
+                }
+              }
+            };
+            for (const ek of earlierKeys) pushStagePts(ek);
+            const earlierEnd = baseOrder.length;
+            pushStagePts(stageKey);
+            const stageEnd = baseOrder.length;
+            if (earlierEnd > 0 && stageEnd > earlierEnd) {
+              for (let pt = 0; pt < 72; pt++) {
+                if (!seenPts[pt]) baseOrder.push(pt);
+              }
+              const bsgsG = createStageBSGS(72, baseOrder);
+              bsgsG.addGenerators(indistCenterGens);
+              let allGens = evalContext?.allGens || null;
+              if (!allGens) {
+                allGens = [];
+                for (let i = 0; i < candidates.length; i++) {
+                  const exp = expander(candidates[i].perm72);
+                  for (let j = 0; j < exp.length; j++) allGens.push(exp[j]);
+                }
+                if (evalContext) evalContext.allGens = allGens;
+              }
+              bsgsG.addGenerators(allGens);
+              const kStage = indistOrderByStage[stageKey] || 1n;
+              if (bsgsG.orderFrom(earlierEnd) === bsgsG.orderFrom(stageEnd) * kStage) {
+                solvedAutomatically = true;
               }
             }
-          };
-          for (const ek of earlierKeys) pushStagePts(ek);
-          const earlierEnd = baseOrder.length;
-          pushStagePts(stageKey);
-          const stageEnd = baseOrder.length;
-          if (earlierEnd > 0 && stageEnd > earlierEnd) {
-            for (let pt = 0; pt < 72; pt++) {
-              if (!seenPts[pt]) baseOrder.push(pt);
-            }
-            const bsgsG = createStageBSGS(72, baseOrder);
-            bsgsG.addGenerators(indistCenterGens);
-            const allGens = [];
-            for (let i = 0; i < candidates.length; i++) {
-              const exp = expander(candidates[i].perm72);
-              for (let j = 0; j < exp.length; j++) allGens.push(exp[j]);
-            }
-            bsgsG.addGenerators(allGens);
-            const kStage = indistOrderByStage[stageKey] || 1n;
-            if (bsgsG.orderFrom(earlierEnd) === bsgsG.orderFrom(stageEnd) * kStage) {
-              solvedAutomatically = true;
-            }
+            if (evalContext) evalContext.autoSolvedCache.set(cacheKey, solvedAutomatically);
           }
         }
 
@@ -2622,8 +2646,16 @@ function chooseBestStageOrder4(naturalOrder, guideData) {
   const naturalIndex = new Map(naturalOrder.map((k, i) => [k, i]));
   const { stageMeta, candidates } = guideData;
 
+  const evalContext = { autoSolvedCache: new Map() };
+  const scoreCache = new Map();
+  let evalCount = 0;
+
   const evalOrder = (ord) => {
-    const stages = curateStages4(guideData, ord, { skipGroupClosure: true });
+    const key = ord.join('\0');
+    const cached = scoreCache.get(key);
+    if (cached) return cached;
+    evalCount++;
+    const stages = curateStages4(guideData, ord, { skipGroupClosure: true, evalContext });
     let coupled = 0;
     let bigCoupled = 0;
     let missingOddParity = 0;
@@ -2663,7 +2695,7 @@ function chooseBestStageOrder4(naturalOrder, guideData) {
       }
     }
 
-    return {
+    const sc = {
       coupled,
       bigCoupled,
       missingOddParity,
@@ -2671,6 +2703,8 @@ function chooseBestStageOrder4(naturalOrder, guideData) {
       compactScore: totalRaw + maxRaw * 1.5 + totalAlgs * 4,
       inversions: countInversions(ord, naturalIndex),
     };
+    scoreCache.set(key, sc);
+    return sc;
   };
 
   const compareScore = (a, b) =>
@@ -2691,26 +2725,114 @@ function chooseBestStageOrder4(naturalOrder, guideData) {
     };
   }
 
-  // For >5 stages, run adjacent-swap hill climbing from natural Cage order
-  let best = naturalOrder.slice();
-  let bestSc = evalOrder(best);
-  let improved = true;
-  while (improved) {
-    improved = false;
-    for (let i = 0; i < best.length - 1; i++) {
-      const trial = best.slice();
-      const tmp = trial[i];
-      trial[i] = trial[i + 1];
-      trial[i + 1] = tmp;
-      const sc = evalOrder(trial);
-      if (compareScore(sc, bestSc) < 0) {
-        best = trial;
-        bestSc = sc;
-        improved = true;
+  const compareDefects = (a, b) =>
+    a.coupled - b.coupled ||
+    a.bigCoupled - b.bigCoupled ||
+    a.missingOddParity - b.missingOddParity ||
+    a.uncoveredMovable - b.uncoveredMovable;
+
+  const hasDefect = (sc) =>
+    sc.coupled > 0 || sc.bigCoupled > 0 || sc.missingOddParity > 0 || sc.uncoveredMovable > 0;
+
+  // First try adjacent-swap hill climbing from naturalOrder; if it already achieves
+  // zero coupling/parity/coverage defects, keep that pedagogical Cage/block order.
+  let globalBest = naturalOrder.slice();
+  let globalBestSc = evalOrder(globalBest);
+  {
+    let improved = true;
+    while (improved) {
+      improved = false;
+      for (let i = 0; i < globalBest.length - 1; i++) {
+        const trial = globalBest.slice();
+        const tmp = trial[i];
+        trial[i] = trial[i + 1];
+        trial[i + 1] = tmp;
+        const sc = evalOrder(trial);
+        if (compareScore(sc, globalBestSc) < 0) {
+          globalBest = trial;
+          globalBestSc = sc;
+          improved = true;
+        }
       }
     }
   }
-  return { bestOrder: best, rankedOrders: [best] };
+  if (!hasDefect(globalBestSc)) {
+    return { bestOrder: globalBest, rankedOrders: [globalBest] };
+  }
+
+  // For >5 stages with remaining defects, run multi-start relocation hill climbing to dodge plateaus
+  const isCenterLike = (k) => k === 'centers' || Boolean(stageMeta[k]?.isMonoCenter);
+  const touchCount = new Map(
+    naturalOrder.map((k) => [
+      k,
+      candidates.filter((c) => c.groupEffects[k] && c.groupEffects[k].affectedCount > 0).length,
+    ]),
+  );
+  const starts = [];
+  const seenStarts = new Set();
+  const addStart = (ord) => {
+    const k = ord.join('\0');
+    if (!seenStarts.has(k)) {
+      seenStarts.add(k);
+      starts.push(ord);
+    }
+  };
+  addStart(globalBest.slice());
+  addStart([
+    ...naturalOrder.filter(isCenterLike),
+    ...naturalOrder.filter((k) => !isCenterLike(k)),
+  ]);
+  addStart(naturalOrder.slice().reverse());
+  addStart(
+    naturalOrder
+      .slice()
+      .sort((a, b) => touchCount.get(a) - touchCount.get(b) || naturalIndex.get(a) - naturalIndex.get(b)),
+  );
+  for (const seedInit of [0x9e3779b9, 0x85ebca6b, 0xc2b2ae35]) {
+    const arr = naturalOrder.slice();
+    let seed = seedInit >>> 0;
+    for (let i = arr.length - 1; i > 0; i--) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const j = seed % (i + 1);
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+    addStart(arr);
+  }
+
+  const MAX_EVALS = 1500;
+  for (let sIdx = 0; sIdx < starts.length; sIdx++) {
+    if (sIdx > 0 && evalCount >= MAX_EVALS) break;
+    let best = starts[sIdx].slice();
+    let bestSc = evalOrder(best);
+    let improved = true;
+    let passes = 0;
+    while (improved && passes < 12 && evalCount < MAX_EVALS) {
+      improved = false;
+      passes++;
+      for (let i = 0; i < best.length && evalCount < MAX_EVALS; i++) {
+        for (let j = 0; j < best.length && evalCount < MAX_EVALS; j++) {
+          if (i === j) continue;
+          const trial = best.slice();
+          const [moved] = trial.splice(i, 1);
+          trial.splice(j, 0, moved);
+          const sc = evalOrder(trial);
+          if (compareScore(sc, bestSc) < 0) {
+            best = trial;
+            bestSc = sc;
+            improved = true;
+            break;
+          }
+        }
+      }
+    }
+    if (compareDefects(bestSc, globalBestSc) < 0) {
+      globalBest = best;
+      globalBestSc = bestSc;
+    }
+  }
+  return { bestOrder: globalBest, rankedOrders: [globalBest] };
 }
 
 // --- Main Entry Point: buildGuideData4 ---
